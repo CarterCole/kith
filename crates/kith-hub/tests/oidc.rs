@@ -2393,6 +2393,104 @@ async fn an_agent_device_signs_in_and_is_labelled() {
     assert!(!has(&amr_of(r.json()["access_token"].as_str().unwrap()), "agent"));
 }
 
+/// A swarm under one agent device (spec §3.2.1). The parent certifies each child's key
+/// with a label; the child signs in with that and a key it made itself. The key log is
+/// never touched, the token says which instance signed in, and revoking the parent ends
+/// every child at once.
+#[tokio::test]
+async fn an_agent_devices_children_sign_in_with_the_label_their_parent_signed() {
+    use kith_core::keys::SecretKey;
+    use kith_core::session::certify_child;
+
+    let w = world();
+    let bot = LocalSigner::generate(KeyType::Ed25519);
+    let bot_dev = device("bot", &bot, DeviceKind::Agent, 1);
+    let mut log = w.log.clone();
+    let mut ev = next_event(&w.st, EventBody::AddDevice { device: bot_dev.clone() });
+    ev.sign(&w.root).unwrap();
+    ev.sign(&bot).unwrap();
+    log.push(ev);
+    w.hub.put_kel(&w.st.did, log.clone()).unwrap();
+    let kel_events = |w: &World| w.hub.get_kel(&w.st.did).unwrap().len();
+    let before = kel_events(&w);
+
+    // A child makes its own key; only the public half goes to the parent.
+    let child_login = |label: &str, grant_edit: Option<&dyn Fn(String) -> String>| {
+        let key = SecretKey::generate(KeyType::Ed25519);
+        let grant = certify_child(&w.st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &key.public(), label, 3600).unwrap();
+        let grant = grant_edit.map_or(grant.clone(), |f| f(grant));
+        let tok = SessionKey::from_grant(key, &grant).unwrap().session_token(ISSUER, json!({})).unwrap();
+        let app = w.app.clone();
+        async move { post_form(&app, "/oauth/token", &[("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"), ("subject_token", &tok), ("subject_token_type", TT_SESSION)], None).await }
+    };
+    let claims_of = |r: &Resp| jws::decode(r.json()["access_token"].as_str().unwrap()).unwrap().claims;
+
+    let (a, b) = (child_login("worker-1", None).await, child_login("worker-2", None).await);
+    assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+    // The hub tells an instance which one it is, beside its device.
+    let bearer = format!("Bearer {}", a.json()["access_token"].as_str().unwrap());
+    let me = call(&w.app, "GET", "/v1/whoami", &[(header::AUTHORIZATION, bearer.as_str())], None, None).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.text());
+    assert_eq!((me.json()["token"]["dev"].as_str(), me.json()["token"]["inst"].as_str()), (Some("bot"), Some("worker-1")));
+    let (a, b) = (claims_of(&a), claims_of(&b));
+    assert_eq!((a["inst"].as_str(), b["inst"].as_str()), (Some("worker-1"), Some("worker-2")), "instances are told apart");
+    for c in [&a, &b] {
+        assert_eq!(c["sub"], json!(w.st.did));
+        assert_eq!(c["dev"], "bot", "both rest on the same device");
+        assert_eq!(c["aal"], 1);
+        let amr = c["amr"].as_array().unwrap();
+        assert!(amr.contains(&json!("swk")) && amr.contains(&json!("agent")), "{amr:?}");
+    }
+    // The label is in the principal a policy sees, and only there from the claim.
+    let principal = serde_json::from_value::<kith_core::token::AccessClaims>(a.clone()).unwrap().principal();
+    assert_eq!(principal.attrs["inst"], "worker-1");
+
+    // The parent's own session names no instance.
+    let own = SessionKey::create(&w.st.did, &bot_dev, DeviceSigner::Key(&bot.secret), 3600).unwrap().session_token(ISSUER, json!({})).unwrap();
+    let r = post_form(&w.app, "/oauth/token", &[("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"), ("subject_token", &own), ("subject_token_type", TT_SESSION)], None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(claims_of(&r).get("inst").is_none(), "{}", claims_of(&r));
+
+    // A label the parent did not sign is refused: a child cannot rename itself.
+    let rename = |g: String| {
+        let mut parts: Vec<String> = g.split('.').map(String::from).collect();
+        let mut claims = jws::decode(&g).unwrap().claims;
+        claims["inst"] = json!("admin");
+        parts[1] = b64u(serde_json::to_vec(&claims).unwrap());
+        parts.join(".")
+    };
+    let r = child_login("worker-3", Some(&rename)).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text());
+
+    // A delegation a child signs says which instance's authority it rests on.
+    let key = SecretKey::generate(KeyType::Ed25519);
+    let grant = certify_child(&w.st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &key.public(), "worker-9", 3600).unwrap();
+    let child = SessionKey::from_grant(key, &grant).unwrap();
+    let delegation = child.delegate(&w.st.did, ISSUER, vec![Capability::new("*")], 600).unwrap();
+    let laptop = w.st.device("laptop").unwrap().clone();
+    let actor = SessionKey::create(&w.st.did, &laptop, DeviceSigner::Key(&w.laptop.secret), 3600).unwrap().session_token(ISSUER, json!({})).unwrap();
+    let r = post_form(&w.app, "/oauth/token", &[("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"), ("subject_token", &delegation), ("subject_token_type", kith_hub::TT_DELEGATION), ("actor_token", &actor)], None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let c = claims_of(&r);
+    assert_eq!((c["dev"].as_str(), c["inst"].as_str()), (Some("bot"), Some("worker-9")), "{c}");
+
+    assert_eq!(kel_events(&w), before, "no child wrote anything to the key log");
+
+    // Revoke the parent: every child is refused, the ones already running included.
+    let st = verify_log(&log, &VerifyOptions::default()).unwrap();
+    let mut ev = next_event(&st, EventBody::RevokeDevice { device_id: "bot".into(), reason: None });
+    ev.sign(&w.root).unwrap();
+    log.push(ev);
+    w.hub.put_kel(&w.st.did, log).unwrap();
+    for label in ["worker-1", "worker-2", "worker-4"] {
+        let r = child_login(label, None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{label}: {}", r.text());
+    }
+    let tok = child.session_token(ISSUER, json!({})).unwrap();
+    let r = post_form(&w.app, "/oauth/token", &[("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"), ("subject_token", &tok), ("subject_token_type", TT_SESSION)], None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text());
+}
+
 /// Redeem the code behind a login response and return the tokens.
 async fn tokens_from_login(w: &World, login: &Resp, verifier: &str) -> Value {
     redeem(w, "app", login.json()["redirect"].as_str().unwrap(), verifier, None).await

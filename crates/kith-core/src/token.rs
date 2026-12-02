@@ -63,6 +63,11 @@ pub struct AccessClaims {
     pub amr: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dev: Option<String>,
+    /// The instance that signed in (spec §3.2.1): the label the device's holder signed
+    /// into the grant of a key another process made. Absent for the device's own sessions
+    /// and for every other kind of sign-in. A policy reads it as `principal.inst`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::authz::present")]
+    pub inst: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<Actor>,
     /// When delegated: the capabilities the actor may exercise as `sub`.
@@ -91,6 +96,12 @@ impl AccessClaims {
         let mut attrs = self.attrs.clone();
         attrs.insert("aal".into(), Value::from(self.aal));
         attrs.insert("amr".into(), serde_json::json!(self.amr));
+        // `inst` is the claim's alone: a directory or upstream attribute of that name must
+        // not make a principal look like an agent instance, or hide that it is not one.
+        attrs.remove("inst");
+        if let Some(inst) = &self.inst {
+            attrs.insert("inst".into(), serde_json::json!(inst));
+        }
         crate::authz::Principal {
             id: self.sub.clone(),
             attrs,
@@ -170,7 +181,8 @@ impl HubSigner {
 /// Verify a hub access token as a resource server must (spec 3.5): `typ` is `at+jwt`,
 /// `alg` is `EdDSA`, the token names a `kid` in `jwks` and the signature holds, `iss`
 /// and `aud` match (`aud` is one string), `sub`, `jti`, `exp`, `iat` and `aal` are all
-/// there, and the times fit `now` with [`LEEWAY`] seconds of tolerance. The shared
+/// there, `inst` if present is a plain label, and the times fit `now` with [`LEEWAY`]
+/// seconds of tolerance. The shared
 /// vectors in `spec/test-vectors/tokens.json` run against this.
 pub fn verify_access_token(token: &str, jwks: &Value, issuer: &str, audience: &str, now: i64) -> Result<AccessClaims> {
     let (claims, nbf) = verify_signed(token, jwks, "at+jwt")?;
@@ -189,6 +201,9 @@ pub fn verify_access_token(token: &str, jwks: &Value, issuer: &str, audience: &s
     }
     if c.assumed.as_ref().is_some_and(|r| r.is_empty() || !c.roles.contains(r)) {
         return Err(Error::Token("assumed must be one of roles".into()));
+    }
+    if let Some(inst) = &c.inst {
+        crate::session::check_instance_label(inst)?;
     }
     check_times(c.iat, c.exp, nbf, now)?;
     Ok(c)
@@ -276,6 +291,7 @@ mod tests {
             aal: 1,
             amr: vec!["swk".into()],
             dev: None,
+            inst: None,
             act: None,
             cap: None,
             cnf: None,
@@ -331,6 +347,29 @@ mod tests {
         assert!(check(&h, &bad).is_err(), "empty org");
     }
 
+    /// A policy reads the instance as `principal.inst` (spec §3.2.1, §4.2): it can refuse a
+    /// swarm's workers an action, a token with no instance is not one, and nothing but the
+    /// claim makes one.
+    #[test]
+    fn a_policy_reads_the_instance_label() {
+        use crate::authz::{Engine, Resource};
+        let bundle = json!({"version": 1, "policies": "@id(\"allow\")\npermit(principal, action, resource);\n@id(\"no-swarm-pay\")\nforbid(principal, action == Action::\"Mutation.pay\", resource) when { principal has inst && principal.inst like \"worker-*\" };"});
+        let engine = Engine::new(serde_json::from_value(bundle).unwrap()).unwrap();
+        let may_pay = |inst: Option<&str>, attr: Option<&str>| {
+            let mut c = claims(NOW - 10, NOW + 890);
+            c.inst = inst.map(String::from);
+            if let Some(a) = attr {
+                c.attrs.insert("inst".into(), json!(a));
+            }
+            engine.authorize(&c.principal(), "Mutation.pay", &Resource::new("Operation", "Mutation.pay"), &json!({})).unwrap().allowed
+        };
+        assert!(!may_pay(Some("worker-7"), None), "a worker is refused");
+        assert!(may_pay(Some("planner"), None), "another label is not the one the policy names");
+        assert!(may_pay(None, None), "no instance, no match");
+        assert!(may_pay(None, Some("worker-7")), "an attribute named inst is not an instance");
+        assert!(!may_pay(Some("worker-7"), Some("planner")), "the claim wins over an attribute of that name");
+    }
+
     #[test]
     fn rejects_other_keys_types_and_tampering() {
         let h = HubSigner::generate();
@@ -382,7 +421,7 @@ mod tests {
                     assert_eq!(claims.jti, want["jti"].as_str().unwrap(), "{name}");
                     assert_eq!(json!(claims.groups), want["groups"], "{name}");
                     let got = serde_json::to_value(&claims).unwrap();
-                    for k in ["org", "pol", "roles", "assumed"] {
+                    for k in ["org", "pol", "roles", "assumed", "inst"] {
                         if want.get(k).is_some() {
                             assert_eq!(got[k], want[k], "{name}: {k}");
                         }
@@ -395,6 +434,11 @@ mod tests {
                         }
                     }
                     assert_eq!(claims.principal().assumed, claims.assumed, "{name}");
+                    // The instance label reaches policies as the principal's `inst`, from
+                    // the claim alone, never from `attrs`.
+                    if let Some(want) = c.get("principal_inst") {
+                        assert_eq!(claims.principal().attrs.get("inst").unwrap_or(&Value::Null), want, "{name}: principal inst");
+                    }
                 }
                 (false, Err(_)) => {}
                 (true, Err(e)) => panic!("{name}: refused: {e}"),

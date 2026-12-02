@@ -6,6 +6,7 @@
 //! Real deployments keep the manage key on hardware or in a wallet and recovery keys
 //! offline.
 
+mod agent;
 mod bundle;
 mod join;
 mod keystore;
@@ -182,6 +183,11 @@ enum Cmd {
         #[arg(long, conflicts_with = "aud")]
         full: bool,
     },
+    /// A swarm of short-lived agent instances under one agent device: a child makes its own
+    /// key, the device's holder certifies it with a label, and the key log is never touched
+    /// (spec §3.2.1).
+    #[command(subcommand)]
+    Agent(agent::AgentCmd),
     /// Delegate capabilities to another identity.
     Delegate {
         #[arg(long)]
@@ -693,38 +699,27 @@ impl DeviceKey {
         }
     }
 
-    /// Certify a fresh session key.
-    fn grant_session(&self, did: &str, dev: &Device, ttl: i64) -> Result<SessionKey> {
-        Ok(match self {
-            DeviceKey::Software(s) if dev.kind == DeviceKind::Passkey => SessionKey::create(
-                did,
-                dev,
-                DeviceSigner::Passkey {
-                    key: &s.secret,
-                    rp_id: "localhost",
-                    origin: "http://localhost",
-                    user_verified: true,
-                },
-                ttl,
-            )?,
-            DeviceKey::Software(s) => {
-                SessionKey::create(did, dev, DeviceSigner::Key(&s.secret), ttl)?
-            }
+    /// Hand `f` the way this key signs a grant for `dev`: through WebAuthn for a software
+    /// passkey, by the chip for a Secure Enclave or TPM key, else with the key itself.
+    fn with_signer<R>(&self, dev: &Device, f: impl FnOnce(DeviceSigner) -> Result<R>) -> Result<R> {
+        match self {
+            DeviceKey::Software(s) if dev.kind == DeviceKind::Passkey => f(DeviceSigner::Passkey {
+                key: &s.secret,
+                rp_id: "localhost",
+                origin: "http://localhost",
+                user_verified: true,
+            }),
+            DeviceKey::Software(s) => f(DeviceSigner::Key(&s.secret)),
             #[cfg(target_os = "macos")]
             DeviceKey::Enclave(k) => {
                 let sign = |m: &[u8]| {
                     k.sign(m)
                         .map_err(|e| kith_core::Error::Signature(e.to_string()))
                 };
-                SessionKey::create(
-                    did,
-                    dev,
-                    DeviceSigner::External {
-                        kty: KeyType::P256,
-                        sign: &sign,
-                    },
-                    ttl,
-                )?
+                f(DeviceSigner::External {
+                    kty: KeyType::P256,
+                    sign: &sign,
+                })
             }
             #[cfg(all(target_os = "linux", feature = "tpm"))]
             DeviceKey::Tpm(k) => {
@@ -732,17 +727,17 @@ impl DeviceKey {
                     k.sign(m)
                         .map_err(|e| kith_core::Error::Signature(e.to_string()))
                 };
-                SessionKey::create(
-                    did,
-                    dev,
-                    DeviceSigner::External {
-                        kty: KeyType::P256,
-                        sign: &sign,
-                    },
-                    ttl,
-                )?
+                f(DeviceSigner::External {
+                    kty: KeyType::P256,
+                    sign: &sign,
+                })
             }
-        })
+        }
+    }
+
+    /// Certify a fresh session key.
+    fn grant_session(&self, did: &str, dev: &Device, ttl: i64) -> Result<SessionKey> {
+        self.with_signer(dev, |signer| Ok(SessionKey::create(did, dev, signer, ttl)?))
     }
 }
 
@@ -1530,6 +1525,12 @@ fn main() -> Result<()> {
     // Bundle files need no identity of their own.
     if let Cmd::Bundle(cmd) = cli.cmd {
         return bundle::run(cmd);
+    }
+    // Nor does an agent instance: it holds a key it made and the grant its parent signed.
+    if let Cmd::Agent(cmd) = &cli.cmd {
+        if let Some(done) = agent::run_child(cmd) {
+            return done;
+        }
     }
 
     let mut home = Home::load(dir)?;
@@ -2377,6 +2378,7 @@ fn main() -> Result<()> {
             }
             print(&json!({"header": header, "claims": t.claims}));
         }
+        Cmd::Agent(cmd) => agent::certify(&home, &cmd)?,
         Cmd::Hub(_) | Cmd::Bundle(_) => unreachable!(),
         Cmd::Policy(cmd) => org::policy(&mut home, cmd)?,
         Cmd::Org(org::OrgCmd::Approve { link, yes }) => org::approve(&mut home, &link, yes)?,

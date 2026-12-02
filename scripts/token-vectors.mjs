@@ -8,7 +8,8 @@
 // Every case is a good token with one thing changed. Implementations verify `token`
 // against `jwks` as of `now`, with `issuer`, `audience` and `leeway`, and must accept
 // it if and only if `valid` is true. For accepted tokens `claims` holds values the
-// verifier must return.
+// verifier must return, and `principal_inst`, when there, is the `inst` attribute the
+// principal built from the claims has (null: it has none).
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,6 +54,10 @@ const provenance = { org: ORG, pol: POL };
 const expectProv = { ...expect, roles: ["billing-reader"], ...provenance };
 const withProv = (c) => mint({ ...claims, ...c });
 
+// An agent's child (spec section 3.2.1): signed in by a key the agent device certified.
+const INST = "worker-7";
+const withInst = (c) => mint({ ...claims, amr: ["swk", "agent"], dev: "dev_bot", ...c });
+
 const cases = [
   { name: "a good token", token: good, valid: true, claims: expect },
   { name: "org and pol, read by a resource server for that org", token: withProv(provenance), valid: true, claims: expectProv, resource_org: ORG, groups_kept: ["finance"] },
@@ -76,6 +81,24 @@ const cases = [
   { name: "assumed is not a string", token: withProv({ assumed: ["billing-reader"] }), valid: false },
   { name: "assumed is null", token: withProv({ assumed: null }), valid: false },
   { name: "assumed with no roles", token: mint({ ...without("roles"), assumed: "billing-reader" }), valid: false },
+  // An agent instance (spec section 3.2.1): `inst` is the label a parent device signed into
+  // the grant of a key it certified. It is 1 to 64 characters of A-Z a-z 0-9 . _ : -, and a
+  // token with any other is refused. `principal_inst` is the `inst` attribute the principal
+  // gets (null: none). It comes from the claim alone, never from `attrs`.
+  { name: "an agent instance", token: withInst({ inst: INST }), valid: true, claims: { ...expect, inst: INST, dev: "dev_bot" }, principal_inst: INST },
+  { name: "an instance label may use every allowed character", token: withInst({ inst: "Az09._:-" }), valid: true, claims: { ...expect, inst: "Az09._:-" }, principal_inst: "Az09._:-" },
+  { name: "an instance label of 64 characters", token: withInst({ inst: "a".repeat(64) }), valid: true, claims: { ...expect, inst: "a".repeat(64) }, principal_inst: "a".repeat(64) },
+  { name: "an instance label of 65 characters", token: withInst({ inst: "a".repeat(65) }), valid: false },
+  { name: "an empty instance label", token: withInst({ inst: "" }), valid: false },
+  { name: "an instance label with a space", token: withInst({ inst: "worker 7" }), valid: false },
+  { name: "an instance label with a slash", token: withInst({ inst: "swarm/worker-7" }), valid: false },
+  { name: "an instance label with a newline", token: withInst({ inst: "worker-7\nadmin" }), valid: false },
+  { name: "an instance label outside ASCII", token: withInst({ inst: "wörker-7" }), valid: false },
+  { name: "an instance label that is a number", token: withInst({ inst: 7 }), valid: false },
+  { name: "an instance label that is null", token: withInst({ inst: null }), valid: false },
+  { name: "an instance label that is a list", token: withInst({ inst: [INST] }), valid: false },
+  { name: "an attribute named inst is not an instance", token: mint({ ...claims, attrs: { ...claims.attrs, inst: "forged" } }), valid: true, claims: expect, principal_inst: null },
+  { name: "the inst claim wins over an attribute of that name", token: withInst({ inst: INST, attrs: { ...claims.attrs, inst: "forged" } }), valid: true, claims: { ...expect, inst: INST }, principal_inst: INST },
   { name: "typ application/at+jwt is the same type (RFC 7515 4.1.9)", token: mint(claims, withHeader({ typ: "application/at+jwt" })), valid: true, claims: expect },
   { name: "typ AT+JWT, media types are case-insensitive", token: mint(claims, withHeader({ typ: "AT+JWT" })), valid: true, claims: expect },
   { name: "expired 59 s ago, inside the leeway", token: mint({ ...claims, exp: NOW - 59 }), valid: true, claims: expect },
@@ -119,7 +142,7 @@ writeFileSync(
   JSON.stringify(
     {
       description:
-        "Access token vectors (spec 3.5). Verify `token` against `jwks` as of `now` for `issuer` and `audience`, with `leeway` seconds of clock tolerance. Accept it if and only if `valid`. For accepted tokens `claims` holds values the verifier must return. Regenerate with node scripts/token-vectors.mjs.",
+        "Access token vectors (spec 3.5). Verify `token` against `jwks` as of `now` for `issuer` and `audience`, with `leeway` seconds of clock tolerance. Accept it if and only if `valid`. For accepted tokens `claims` holds values the verifier must return, and `principal_inst`, when present, is the `inst` attribute of the principal built from them (null: none). Regenerate with node scripts/token-vectors.mjs.",
       now: NOW,
       leeway: LEEWAY,
       issuer: ISSUER,

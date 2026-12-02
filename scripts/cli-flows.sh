@@ -11,7 +11,7 @@ rm -rf "$D" && mkdir -p "$D"
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 # On macOS, keys go to the login keychain (and this device's key into the Secure
 # Enclave); each run makes new identities, so drop their keychain items at the end.
-cleanup() { kill "${HUB:-}" "${WFS:-}" 2>/dev/null || true; for h in ada bob phone carol server; do $K --home "$D/$h" keys forget --yes 2>/dev/null || true; done; }
+cleanup() { kill "${HUB:-}" "${WFS:-}" 2>/dev/null || true; for h in ada bob phone carol server swarm; do $K --home "$D/$h" keys forget --yes 2>/dev/null || true; done; }
 trap cleanup EXIT
 
 step "create identities (Ada uses an Ethereum wallet as a recovery signer; Bob keeps his keys in a file for now)"
@@ -134,6 +134,49 @@ DT=$($K --home "$D/ada" delegate --to bob --action 'Query.*' --action 'Invoice.r
 $K --home "$D/bob" login --delegation "$DT" --aud api://invoices
 $K --home "$D/bob" whoami --aud api://invoices | python3 -c "import sys,json;c=json.load(sys.stdin);print('sub=',c['sub'],'\nact=',c['act'],'\ncap=',c['cap'])"
 
+step "an agent swarm: a parent agent device certifies short-lived children, and the key log never changes (spec §3.2.1)"
+$K --home "$D/ada" device add --name swarm --kind agent --out "$D/swarm.json" > "$D/swarm.dev"
+SWARM=$(cat "$D/swarm.dev")
+$K --home "$D/swarm" device import "$D/swarm.json" --keystore file
+kel_len() { curl -sf "$KITH_HUB/v1/kel/$(cat "$D/ada.did")" | python3 -c "import sys,json;print(len(json.load(sys.stdin)))"; }
+KEL_BEFORE=$(kel_len)
+# Each child makes its own key, and only the public half goes to the parent. A child needs no home.
+PUB1=$($K agent key --out "$D/child1.key")
+PUB2=$($K agent key --out "$D/child2.key")
+GRANT1=$($K --home "$D/swarm" agent certify --key "$PUB1" --label worker-1 --ttl 600)
+GRANT2=$($K --home "$D/swarm" agent certify --key "$PUB2" --label worker-2 --ttl 600)
+T1=$($K agent login --key "$D/child1.key" --grant "$GRANT1" --aud api://invoices)
+T2=$($K agent login --key "$D/child2.key" --grant "$GRANT2" --aud api://invoices)
+python3 - "$T1" "$T2" "$SWARM" "$(cat "$D/ada.did")" <<'PY'
+import sys,json,base64
+def claims(t):
+    p=t.split(".")[1]; return json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)))
+a,b=claims(sys.argv[1]),claims(sys.argv[2])
+assert (a["inst"],b["inst"])==("worker-1","worker-2"),(a.get("inst"),b.get("inst"))
+for c in (a,b):
+    assert c["sub"]==sys.argv[4] and c["dev"]==sys.argv[3] and c["aal"]==1 and "agent" in c["amr"],c
+print("two instances of device",sys.argv[3],"signed in as",a["inst"],"and",b["inst"],"| aal",a["aal"],"| amr",a["amr"])
+PY
+test "$(kel_len)" = "$KEL_BEFORE" || { echo "FAIL: certifying children wrote to the key log"; exit 1; }
+echo "the key log still has $KEL_BEFORE events (good)"
+# The key file is not the key to hand over, a person's device is not an agent device, and a
+# grant is for the key it names.
+refused() { # refused <why> <command…>: the command must fail, and say why
+  local why=$1 out; shift
+  if out=$("$@" 2>&1); then echo "FAIL: $why: it was accepted"; exit 1; fi
+  grep -q "$why" <<<"$out" || { echo "FAIL: refused, but not for '$why': $out"; exit 1; }
+}
+refused "private key" $K --home "$D/swarm" agent certify --key "$(cat "$D/child1.key")" --label worker-3
+refused "not an agent device" $K --home "$D/ada" agent certify --key "$PUB1" --label worker-3
+refused "instance label" $K --home "$D/swarm" agent certify --key "$PUB1" --label "worker 3"
+refused "a grant lasts" $K --home "$D/swarm" agent certify --key "$PUB1" --label worker-3 --ttl 90000
+refused "certifies another key" $K agent login --key "$D/child2.key" --grant "$GRANT1" --aud api://invoices
+echo "private keys, person's devices, odd labels, long grants and borrowed grants are all refused (good)"
+$K --home "$D/ada" device revoke "$SWARM"
+if $K agent login --key "$D/child1.key" --grant "$GRANT1" --aud api://invoices 2>/dev/null; then echo "FAIL: a child of a revoked device signed in"; exit 1; fi
+if $K agent login --key "$D/child2.key" --grant "$GRANT2" --aud api://invoices 2>/dev/null; then echo "FAIL: a child of a revoked device signed in"; exit 1; fi
+echo "revoking the parent device ended both children at once (good)"
+
 step "revoke the phone; its sessions stop working"
 PHONE=$(python3 -c "import json;print(json.load(open('$D/phone.json'))['device']['id'])")
 $K --home "$D/ada" device revoke "$PHONE"
@@ -145,12 +188,12 @@ if $K --home "$D/phone" login --aud api://invoices 2>/dev/null; then echo "FAIL:
 echo "revoked device refused (good)"
 
 step "whoami --full: the log, devices and recovery in one view; this machine's recovery keys are the ones next commits to"
-$K --home "$D/ada" whoami --full | PHONE="$PHONE" python3 -c "
+$K --home "$D/ada" whoami --full | PHONE="$PHONE" SWARM="$SWARM" python3 -c "
 import os,sys,json
 v=json.load(sys.stdin)
 kinds=[e['kind'] for e in v['events']]
 assert kinds[0]=='inception' and 'add_device' in kinds and kinds[-1]=='revoke_device',kinds
-assert v['state']['revoked']==[os.environ['PHONE']],v['state']['revoked']
+assert sorted(v['state']['revoked'])==sorted([os.environ['PHONE'],os.environ['SWARM']]),v['state']['revoked']
 assert len(v['state']['devices'])==1,list(v['state']['devices'])
 r=v['recovery']
 assert r['totp']['enrolled'] is True and r['cosigner'] is None and r['rotations']==[],r

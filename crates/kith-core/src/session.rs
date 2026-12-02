@@ -9,6 +9,11 @@
 //!
 //! A verifier resolves the DID's KEL, checks the device is currently active, checks
 //! the grant, then checks the outer token with the session key the grant certifies.
+//!
+//! The session key need not have been made by the process that holds the device key:
+//! [`certify_child`] signs a grant for a public key another process made and names it
+//! with an instance label (spec §3.2.1), so one agent device can vouch for a swarm of
+//! short-lived children without a single key log event.
 
 use std::collections::HashMap;
 
@@ -30,6 +35,20 @@ pub const LEEWAY: i64 = 60;
 pub const MAX_SESSION_TOKEN_TTL: i64 = 300;
 /// The longest a device grant may live (spec §3.2).
 pub const MAX_GRANT_TTL: i64 = 24 * 3600;
+/// The longest instance label, in characters (spec §3.2.1).
+pub const MAX_INST_LEN: usize = 64;
+
+/// Refuse an instance label that is not 1 to [`MAX_INST_LEN`] characters of `A-Z a-z 0-9
+/// . _ : -` (spec §3.2.1). Labels reach policies, logs and URLs, so they stay plain
+/// ASCII: no whitespace, no control or bidirectional characters, nothing a log line or
+/// a `like` pattern could mistake for structure.
+pub fn check_instance_label(label: &str) -> Result<()> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-');
+    if label.is_empty() || label.len() > MAX_INST_LEN || !label.bytes().all(plain) {
+        return Err(Error::Token(format!("an instance label is 1 to {MAX_INST_LEN} characters of A-Z a-z 0-9 . _ : -")));
+    }
+    Ok(())
+}
 
 /// The sign-in challenge a hub hands out (spec §2.3).
 pub fn login_challenge(rp: &str, did: &str, iss: &str, nonce: &str, iat: i64, exp: i64) -> String {
@@ -84,6 +103,11 @@ pub struct GrantClaims {
     pub iat: i64,
     pub exp: i64,
     pub jti: String,
+    /// The instance this grant certifies (spec §3.2.1): a label the device holder chose for
+    /// a key another process made. A device's own session grant has none. Present, it
+    /// must pass [`check_instance_label`], and `null` is not "absent".
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::authz::present")]
+    pub inst: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,27 +182,74 @@ pub struct SessionKey {
     pub grant: String,
 }
 
+/// A grant from `device` for `key`: the one place a grant is signed, whoever made the key.
+fn sign_grant(did: &str, device: &Device, signer: DeviceSigner, key: &PublicKey, inst: Option<&str>, ttl: i64) -> Result<String> {
+    let iat = now();
+    let claims = GrantClaims {
+        iss: did.into(),
+        dev: device.id.clone(),
+        // Rebuilt from the key, so nothing else a caller's JWK carried (a private
+        // member, say) can end up in a grant that travels.
+        cnf: Cnf { jwk: key.to_jwk() },
+        aal: device.aal,
+        iat,
+        exp: iat.saturating_add(ttl),
+        jti: random_id(),
+        inst: inst.map(String::from),
+    };
+    let header = json!({"typ": TYP_GRANT, "kid": format!("{did}#{}", device.id)});
+    let claims = serde_json::to_value(&claims)?;
+    match signer {
+        DeviceSigner::Key(k) => jws::sign(header, &claims, k),
+        DeviceSigner::Passkey { key, rp_id, origin, user_verified } => jws::sign_webauthn_with(header, &claims, key, rp_id, origin, user_verified),
+        DeviceSigner::External { kty, sign } => jws::sign_with(header, &claims, kty, sign),
+    }
+}
+
+/// Certify a key another process made (spec §3.2.1): the parent holds `device`'s key, the
+/// child made `child` and sent only its public half, and the grant this returns names it,
+/// labelled `inst`. The child signs in with the grant and its own key, as a session does.
+/// No key log event is written, and none could be needed: a grant never is.
+///
+/// The grant is capped like any other: `ttl` is 1 second to [`MAX_GRANT_TTL`] (a day), and
+/// it is worth what `device` is worth, which for an agent device is AAL 1. `device` must
+/// hold the `session` cap, and `child` must be an Ed25519 key, as session tokens are
+/// signed with EdDSA. Nothing proves the child holds `child`: a grant only helps whoever
+/// does, and the parent decides whom to certify.
+pub fn certify_child(did: &str, device: &Device, signer: DeviceSigner, child: &PublicKey, inst: &str, ttl: i64) -> Result<String> {
+    check_instance_label(inst)?;
+    if !device.has_cap("session") {
+        return Err(Error::Token("device is not allowed to create sessions".into()));
+    }
+    if !(1..=MAX_GRANT_TTL).contains(&ttl) {
+        return Err(Error::Token(format!("a grant lasts 1 to {MAX_GRANT_TTL} seconds")));
+    }
+    if child.kty != KeyType::Ed25519 {
+        return Err(Error::Unsupported("a child's key must be Ed25519".into()));
+    }
+    sign_grant(did, device, signer, child, Some(inst), ttl)
+}
+
 impl SessionKey {
     pub fn create(did: &str, device: &Device, signer: DeviceSigner, ttl: i64) -> Result<Self> {
         let secret = SecretKey::generate(KeyType::Ed25519);
-        let iat = now();
-        let claims = GrantClaims {
-            iss: did.into(),
-            dev: device.id.clone(),
-            cnf: Cnf { jwk: secret.public().to_jwk() },
-            aal: device.aal,
-            iat,
-            exp: iat.saturating_add(ttl),
-            jti: random_id(),
-        };
-        let header = json!({"typ": TYP_GRANT, "kid": format!("{did}#{}", device.id)});
-        let claims = serde_json::to_value(&claims)?;
-        let grant = match signer {
-            DeviceSigner::Key(k) => jws::sign(header, &claims, k)?,
-            DeviceSigner::Passkey { key, rp_id, origin, user_verified } => jws::sign_webauthn_with(header, &claims, key, rp_id, origin, user_verified)?,
-            DeviceSigner::External { kty, sign } => jws::sign_with(header, &claims, kty, sign)?,
-        };
+        let grant = sign_grant(did, device, signer, &secret.public(), None, ttl)?;
         Ok(SessionKey { did: did.into(), secret, grant })
+    }
+
+    /// The child's side of [`certify_child`]: the key it made and the grant its parent
+    /// signed for it. Refuses a grant that names another key, so a mix-up shows here and
+    /// not as a refused login.
+    pub fn from_grant(secret: SecretKey, grant: &str) -> Result<Self> {
+        let g = jws::decode(grant)?;
+        if g.header["typ"] != TYP_GRANT {
+            return Err(Error::Token("not a grant".into()));
+        }
+        let gc: GrantClaims = serde_json::from_value(g.claims).map_err(|e| Error::Token(format!("grant: {e}")))?;
+        if PublicKey::from_jwk(&gc.cnf.jwk)? != secret.public() {
+            return Err(Error::Token("the grant certifies another key".into()));
+        }
+        Ok(SessionKey { did: gc.iss, secret, grant: grant.into() })
     }
 
     fn sign(&self, typ: &str, claims: Value) -> Result<String> {
@@ -253,6 +324,12 @@ pub fn verify_chain(token: &str, typ: &str, resolver: &dyn KelResolver, now: i64
     // or a stolen session key, stops working within a day even before revocation.
     if gc.exp.saturating_sub(gc.iat) > MAX_GRANT_TTL {
         return Err(Error::Token("grant lifetime too long".into()));
+    }
+
+    // A label that is not plain is refused, not ignored: dropping it would make an
+    // instance look like the device's own session.
+    if let Some(inst) = &gc.inst {
+        check_instance_label(inst)?;
     }
 
     let session_key = PublicKey::from_jwk(&gc.cnf.jwk)?;
@@ -453,5 +530,257 @@ mod tests {
         assert!(verify_session_token(&tok, "aud", &r, now()).is_err(), "exp at the end of the range");
         let tok = sk.session_token("aud", json!({"iat": i64::MIN, "exp": 0})).unwrap();
         assert!(verify_session_token(&tok, "aud", &r, now()).is_err(), "iat at the start of the range");
+    }
+
+    // ---- ephemeral children of an agent device (spec §3.2.1) ----
+
+    use crate::kel::{next_event, tests::Fixture, DeviceKind, EventBody};
+    use crate::keys::{LocalSigner, Scheme};
+
+    /// An identity with the laptop (AAL 2) and an agent device `bot`: software, AAL 1,
+    /// the `session` cap and nothing else.
+    fn with_agent() -> (Fixture, KeyState, Device, LocalSigner) {
+        let mut f = fixture();
+        let st = verify_log(&f.log, &VerifyOptions::default()).unwrap();
+        let bot = LocalSigner::generate(KeyType::Ed25519);
+        let dev = Device { id: "bot".into(), key: bot.id.clone(), name: "bot".into(), kind: DeviceKind::Agent, aal: 1, caps: vec!["session".into()], rp_id: None, xkey: None };
+        let mut ev = next_event(&st, EventBody::AddDevice { device: dev.clone() });
+        ev.sign(&f.root).unwrap();
+        ev.sign(&bot).unwrap();
+        f.log.push(ev);
+        let st = verify_log(&f.log, &VerifyOptions::default()).unwrap();
+        (f, st, dev, bot)
+    }
+
+    fn resolver(st: &KeyState) -> HashMap<String, KeyState> {
+        HashMap::from([(st.did.clone(), st.clone())])
+    }
+
+    /// What a child does with what its parent sent back: its own key and one grant.
+    fn child_token(child: &SecretKey, grant: &str) -> String {
+        SessionKey::from_grant(child.clone(), grant).unwrap().session_token("aud", json!({})).unwrap()
+    }
+
+    /// A grant signed by hand with whatever claims `edit` leaves, as a careless or hostile
+    /// device holder could. Verifiers have to refuse what `certify_child` would not make.
+    fn hand_signed(did: &str, dev: &Device, signer: &LocalSigner, child: &SecretKey, edit: impl FnOnce(&mut Value)) -> SessionKey {
+        let iat = now();
+        let mut claims = json!({"iss": did, "dev": dev.id, "cnf": {"jwk": child.public().to_jwk()}, "aal": dev.aal, "iat": iat, "exp": iat + 3600, "jti": "j", "inst": "worker-7"});
+        edit(&mut claims);
+        let grant = jws::sign(json!({"typ": TYP_GRANT, "kid": format!("{did}#{}", dev.id)}), &claims, &signer.secret).unwrap();
+        SessionKey { did: did.into(), secret: child.clone(), grant }
+    }
+
+    /// The child makes its key and sends the public half. The parent signs a grant for
+    /// it, and the child signs in with that, exactly as a session does. The identity's
+    /// key log is not an input of any of it.
+    #[test]
+    fn a_parent_certifies_a_key_it_never_held() {
+        let (_f, st, bot_dev, bot) = with_agent();
+        let r = resolver(&st);
+        let child = SecretKey::generate(KeyType::Ed25519);
+        let grant = certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &child.public(), "worker-7", 3600).unwrap();
+
+        let v = verify_session_token(&child_token(&child, &grant), "aud", &r, now()).unwrap();
+        assert_eq!(v.did, st.did);
+        assert_eq!(v.device.id, "bot", "the grant rests on the parent's device");
+        assert_eq!(v.grant.inst.as_deref(), Some("worker-7"));
+        assert_eq!(v.session_key, child.public(), "the grant names the key the child made");
+        assert_eq!(v.aal, 1);
+        assert!(!st.is_authentication_signer(&child.public().to_did_key()), "the child's key is not a key of the identity");
+
+        // The grant a device signs for its own session names no instance.
+        let own = SessionKey::create(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), 3600).unwrap();
+        let own = verify_session_token(&own.session_token("aud", json!({})).unwrap(), "aud", &r, now()).unwrap();
+        assert_eq!(own.grant.inst, None);
+        // Nothing but the label differs between the two, and the label is signed.
+        let mut grant_claims = jws::decode(&grant).unwrap().claims;
+        grant_claims["inst"] = json!("worker-8");
+        let swapped = format!("{}.{}.{}", grant.split('.').next().unwrap(), crate::util::b64u(serde_json::to_vec(&grant_claims).unwrap().as_slice()), grant.rsplit('.').next().unwrap());
+        assert!(verify_session_token(&child_token(&child, &swapped), "aud", &r, now()).is_err(), "a child cannot rename itself");
+    }
+
+    #[test]
+    fn a_child_holds_only_a_grant_for_the_key_it_made() {
+        let (_f, st, bot_dev, bot) = with_agent();
+        let (child, other) = (SecretKey::generate(KeyType::Ed25519), SecretKey::generate(KeyType::Ed25519));
+        let grant = certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &child.public(), "worker-7", 3600).unwrap();
+        assert!(SessionKey::from_grant(other.clone(), &grant).is_err(), "a grant for another key");
+        // Taking the grant and signing with another key is refused where it counts.
+        let stolen = SessionKey { did: st.did.clone(), secret: other, grant: grant.clone() };
+        assert!(verify_session_token(&stolen.session_token("aud", json!({})).unwrap(), "aud", &resolver(&st), now()).is_err(), "the grant is useless without the key it names");
+        for junk in ["", "x", "a.b.c", "....", "e30.e30.AA"] {
+            assert!(SessionKey::from_grant(child.clone(), junk).is_err(), "{junk:?}");
+        }
+        // Only an Ed25519 key can be certified: session tokens are signed with EdDSA.
+        let p256 = SecretKey::generate(KeyType::P256);
+        assert!(certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &p256.public(), "worker-7", 3600).is_err());
+    }
+
+    #[test]
+    fn instance_labels_are_short_and_plain() {
+        let (_f, st, bot_dev, bot) = with_agent();
+        let r = resolver(&st);
+        let child = SecretKey::generate(KeyType::Ed25519);
+        let certify = |label: &str| certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &child.public(), label, 3600);
+        let long = "a".repeat(MAX_INST_LEN);
+        assert_eq!(MAX_INST_LEN, 64);
+        for ok in ["a", "worker-7", "Az09._:-", "run_2026-12-01.3", long.as_str()] {
+            assert!(certify(ok).is_ok(), "{ok}");
+            assert!(check_instance_label(ok).is_ok(), "{ok}");
+        }
+        let too_long = "a".repeat(MAX_INST_LEN + 1);
+        let odd = ["", too_long.as_str(), "worker 7", " worker", "worker\t", "a\nb", "a\0b", "swarm/worker", "w\u{f6}rker", "\u{1f916}", "a\u{202e}b", "a,b", "a\"b"];
+        for bad in odd {
+            assert!(certify(bad).is_err(), "{bad:?} certified");
+            assert!(check_instance_label(bad).is_err(), "{bad:?}");
+            // A grant signed by hand with it is refused when it arrives, not ignored: ignoring
+            // a label would make the child look like the device's own session.
+            let sk = hand_signed(&st.did, &bot_dev, &bot, &child, |c| c["inst"] = json!(bad));
+            assert!(verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_err(), "{bad:?} verified");
+        }
+        for bad in [json!(7), json!(null), json!(["worker-7"]), json!({"a": 1}), json!(true)] {
+            let sk = hand_signed(&st.did, &bot_dev, &bot, &child, |c| c["inst"] = bad.clone());
+            assert!(verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_err(), "inst {bad}");
+        }
+        // No label at all is the device's own session, and still verifies.
+        let sk = hand_signed(&st.did, &bot_dev, &bot, &child, |c| {
+            c.as_object_mut().unwrap().remove("inst");
+        });
+        assert_eq!(verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).unwrap().grant.inst, None);
+    }
+
+    /// A child's grant is a grant like any other: a day at most, and worth what the
+    /// device is worth, which for an agent is AAL 1.
+    #[test]
+    fn a_childs_grant_is_capped_like_any_grant() {
+        let (f, st, bot_dev, bot) = with_agent();
+        let r = resolver(&st);
+        let child = SecretKey::generate(KeyType::Ed25519);
+        let certify = |ttl: i64| certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &child.public(), "worker-7", ttl);
+        let day = certify(MAX_GRANT_TTL).unwrap();
+        assert!(verify_session_token(&child_token(&child, &day), "aud", &r, now()).is_ok(), "exactly a day");
+        for ttl in [MAX_GRANT_TTL + 1, 10 * 365 * 86400, i64::MAX, 0, -1, i64::MIN] {
+            assert!(certify(ttl).is_err(), "ttl {ttl} certified");
+        }
+        // Signed by hand, a longer one is refused when it arrives, with times that wrap too.
+        for (iat, exp) in [(now(), now() + MAX_GRANT_TTL + 120), (0, i64::MAX), (i64::MIN, i64::MAX), (now(), now() - 10)] {
+            let sk = hand_signed(&st.did, &bot_dev, &bot, &child, |c| {
+                c["iat"] = json!(iat);
+                c["exp"] = json!(exp);
+            });
+            let tok = sk.session_token("aud", json!({})).unwrap();
+            assert!(verify_session_token(&tok, "aud", &r, now()).is_err(), "grant from {iat} to {exp}");
+        }
+        // The grant says what the device is worth; a verifier never takes more than that.
+        let claims = jws::decode(&day).unwrap().claims;
+        assert_eq!(claims["aal"], 1);
+        for claimed in [1, 2, 3] {
+            let sk = hand_signed(&st.did, &bot_dev, &bot, &child, |c| c["aal"] = json!(claimed));
+            let v = verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).unwrap();
+            assert_eq!(v.aal, 1, "a grant claiming AAL {claimed} on an agent device");
+        }
+        // And the other way: a grant that claims less than its device is worth less.
+        let laptop = st.device("laptop").unwrap().clone();
+        let sk = hand_signed(&st.did, &laptop, &f.device, &child, |c| c["aal"] = json!(1));
+        assert_eq!(verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).unwrap().aal, 1);
+    }
+
+    #[test]
+    fn only_a_device_with_the_session_cap_certifies() {
+        let (mut f, st, bot_dev, bot) = with_agent();
+        let relay = LocalSigner::generate(KeyType::Ed25519);
+        let relay_dev = Device { id: "relay".into(), key: relay.id.clone(), name: "relay".into(), kind: DeviceKind::Software, aal: 1, caps: vec!["revoke".into()], rp_id: None, xkey: None };
+        let mut ev = next_event(&st, EventBody::AddDevice { device: relay_dev.clone() });
+        ev.sign(&f.root).unwrap();
+        ev.sign(&relay).unwrap();
+        f.log.push(ev);
+        let st = verify_log(&f.log, &VerifyOptions::default()).unwrap();
+        let r = resolver(&st);
+        let child = SecretKey::generate(KeyType::Ed25519);
+
+        assert!(certify_child(&st.did, &relay_dev, DeviceSigner::Key(&relay.secret), &child.public(), "worker-7", 3600).is_err(), "a revoke-only device certifies nothing");
+        let sk = hand_signed(&st.did, &relay_dev, &relay, &child, |_| {});
+        assert!(verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_err(), "and a grant it signs by hand is refused");
+
+        // The agent device holds the session cap and nothing else, so a child is never
+        // worth more than that: it signs no revocation and no alias, and neither does it.
+        assert_eq!(bot_dev.caps, ["session"]);
+        let grant = certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &child.public(), "worker-7", 3600).unwrap();
+        let v = verify_session_token(&child_token(&child, &grant), "aud", &r, now()).unwrap();
+        assert_eq!(v.device.caps, ["session"]);
+        let as_child = LocalSigner::from_secret(child.clone(), Scheme::Raw, None).unwrap();
+        for signer in [&as_child, &bot] {
+            let mut ev = next_event(&st, EventBody::RevokeDevice { device_id: "laptop".into(), reason: None });
+            ev.sign(signer).unwrap();
+            let mut log = f.log.clone();
+            log.push(ev);
+            assert!(verify_log(&log, &VerifyOptions::default()).is_err(), "{} revoked a device", signer.id);
+        }
+    }
+
+    /// Re-delegation is future work (§3.3): the grant must be signed by a device in the
+    /// key log, and a child holds a session key, which is not one.
+    #[test]
+    fn a_child_cannot_certify_a_grandchild() {
+        let (_f, st, bot_dev, bot) = with_agent();
+        let r = resolver(&st);
+        let child = SecretKey::generate(KeyType::Ed25519);
+        let grant = certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &child.public(), "worker-7", 3600).unwrap();
+        let grandchild = SecretKey::generate(KeyType::Ed25519);
+        let claims = |extra: Value| {
+            let iat = now();
+            let mut c = json!({"iss": st.did, "dev": "bot", "cnf": {"jwk": grandchild.public().to_jwk()}, "aal": 1, "iat": iat, "exp": iat + 3600, "jti": "j", "inst": "worker-7.1"});
+            c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            c
+        };
+        let kid = format!("{}#bot", st.did);
+        let attempts = [
+            // The child signs a grant naming the parent's device.
+            jws::sign(json!({"typ": TYP_GRANT, "kid": kid}), &claims(json!({})), &child).unwrap(),
+            // The same, carrying its own grant as the proof of its authority.
+            jws::sign(json!({"typ": TYP_GRANT, "kid": kid, "kith_grant": grant}), &claims(json!({})), &child).unwrap(),
+            // Or naming the child's key as the signer.
+            jws::sign(json!({"typ": TYP_GRANT, "kid": kid}), &claims(json!({"dev": child.public().to_did_key()})), &child).unwrap(),
+        ];
+        for forged in attempts {
+            let sk = SessionKey { did: st.did.clone(), secret: grandchild.clone(), grant: forged };
+            assert!(verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_err());
+        }
+        // And a token the child signed is not a grant, whatever header it is given.
+        let tok = SessionKey::from_grant(child.clone(), &grant).unwrap().session_token("aud", json!({"cnf": {"jwk": grandchild.public().to_jwk()}})).unwrap();
+        let sk = SessionKey { did: st.did.clone(), secret: grandchild, grant: tok };
+        assert!(verify_session_token(&sk.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_err());
+    }
+
+    /// Every child rests on its parent's device being active, so revoking it ends them
+    /// all at once, and what they delegated with it.
+    #[test]
+    fn revoking_the_parent_device_ends_every_child() {
+        let (mut f, st, bot_dev, bot) = with_agent();
+        let r = resolver(&st);
+        let kids: Vec<SessionKey> = (0..3)
+            .map(|i| {
+                let key = SecretKey::generate(KeyType::Ed25519);
+                let grant = certify_child(&st.did, &bot_dev, DeviceSigner::Key(&bot.secret), &key.public(), &format!("worker-{i}"), 3600).unwrap();
+                SessionKey::from_grant(key, &grant).unwrap()
+            })
+            .collect();
+        let delegation = kids[0].delegate("did:kith:someone", "hub", vec![Capability::new("Query.*")], 600).unwrap();
+        let laptop = SessionKey::create(&st.did, st.device("laptop").unwrap(), DeviceSigner::Key(&f.device.secret), 3600).unwrap();
+        for k in &kids {
+            assert!(verify_session_token(&k.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_ok());
+        }
+        assert!(verify_delegation(&delegation, "hub", &r, now()).is_ok(), "a child may delegate, as any session may");
+
+        let mut ev = next_event(&st, EventBody::RevokeDevice { device_id: "bot".into(), reason: None });
+        ev.sign(&f.root).unwrap();
+        f.log.push(ev);
+        let r = resolver(&verify_log(&f.log, &VerifyOptions::default()).unwrap());
+        for k in &kids {
+            assert!(verify_session_token(&k.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_err());
+        }
+        assert!(verify_delegation(&delegation, "hub", &r, now()).is_err(), "what a child delegated ends with it");
+        assert!(verify_session_token(&laptop.session_token("aud", json!({})).unwrap(), "aud", &r, now()).is_ok(), "other devices are not touched");
     }
 }

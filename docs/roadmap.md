@@ -8,6 +8,16 @@
 - **Agent devices** ([spec §1.3.3](../spec/01-identity.md)). `kith device add --kind agent`
   enrolls a non-human key: AAL1 and the `session` cap only, enforced by the key log. Its
   logins carry `amr: agent`, so a policy can require or exclude agents.
+- **Agent instances** ([spec §3.2.1](../spec/03-tokens-and-delegation.md)). One agent
+  device stands for a swarm of short-lived children without a key log event each. A child
+  makes its own key (`kith agent key`), the parent certifies it with a label (`kith agent
+  certify --label`, only from an agent device) and the child signs in with the key and
+  the grant (`kith agent login`). The label, `inst`, is signed into the grant, so the
+  child cannot choose it, and it reaches the access token and Cedar as `principal.inst`.
+  A grant is capped at a day and AAL 1, only a `session` device certifies, a child cannot
+  certify another, and revoking the parent device ends every child at once. Rust,
+  JS and Python read `inst` from tokens (`tokens.json`); `scripts/cli-flows.sh` runs two
+  instances and revokes their parent.
 - **Names for roots** ([spec §5.1.1–5.1.2](../spec/05-aliases.md)). `kith resolve`
   follows a public alias's WebFinger, DNS TXT or did:web back-link to a root and
   accepts it only if the root's KEL links the alias back and no other root passes
@@ -269,6 +279,18 @@
   - Membership rules with negation are not monotone, and the result depends on
     evaluation order ([§4.3](../spec/04-authorization.md) says rules should be monotone,
     but nothing checks it).
+
+- **Agent instances** ([spec §3.2.1](../spec/03-tokens-and-delegation.md)) can't yet:
+  - be revoked one at a time. Revoke the parent device (every instance ends) or keep
+    grants short; there is no list of revoked labels or grant ids.
+  - be limited: nothing caps how many instances a device certifies or has at once, and
+    the hub keeps no list of them.
+  - hold less than their parent: an instance's `cap` is its parent's. A policy can match
+    `principal.inst`, but a grant has no capabilities of its own.
+  - be certified from JS or Python. They verify tokens with `inst` and expose it to
+    policies, but have no grant signing.
+  - receive encrypted data (an `xkey` in the grant, §11.4.1), or certify instances of
+    their own (re-delegation, [§3.3](../spec/03-tokens-and-delegation.md)).
 
 - **Keys at rest.** The macOS keychain and the Secure Enclave are done
   ([spec §1.3.3](../spec/01-identity.md)). Still to do:
@@ -601,3 +623,4 @@ repeated here.
 | 7 | Witnesses and optional chain anchoring. OpenTimestamps anchoring of policy roots and revocations is done (§8.10); KEL witnesses and heartbeat co-signing remain | Third-party duplicity detection and public timestamps |
 | 8 | Delegated administration ([spec §10](../spec/10-delegated-administration.md)): grants, delegated roots, the fail-closed builder rules, `test-vectors/delegation.json` in all three implementations; then the admin write API on top. The `org`/`pol` token claims and `kith policy why` are done (§10.8) | "Who may assign a role", answered by a signed chain instead of by whoever can edit the hub |
 | 9 | Public profiles, as Keybase has: a page per identity (`/u/…`) with its log, devices, proofs (aliases, domains, published contacts) and orgs. The data view (`/v1/profile`, `/v1/whoami`) is done (§7.14), and so are names in a verified domain with WebFinger (§7.8.4); the page, hub-local handles and the other proofs and teams in the view remain | One link that shows who a key is and what vouches for it |
+| ~~10~~ | ~~Ephemeral agent instances: a parent agent device certifies short-lived child keys, with a signed label~~ | Done ([spec §3.2.1](../spec/03-tokens-and-delegation.md)); revoking one instance, limits and certifying from JS and Python remain (Known gaps) |

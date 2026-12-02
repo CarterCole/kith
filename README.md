@@ -102,6 +102,9 @@ kith init --keystore file                    # or a plaintext identity.json (the
 kith keys list && kith keys migrate          # where each key lives; move a file-backed home into the keychain
 kith device add --name phone --kind passkey --out phone.json
 kith device add --name build-bot --kind agent --out bot.json   # a non-human key: aal 1, session cap only
+kith agent key --out child.key               # a swarm: each child process makes its own key (prints the public half)…
+kith --home bot agent certify --key "$PUB" --label worker-7   # …the agent device signs a grant naming it and a label: no key log event
+kith agent login --key child.key --grant "$GRANT" --hub https://hub.example   # …and the child signs in; its token has inst: worker-7
 kith device join --hub https://hub.example   # join an identity made in the browser: approve this machine there
                                              # (phones join by the QR code on the hub's account page)
 kith manage set 2 passkey mac phone --recovery-key kith-recovery-key.json   # who approves new devices
@@ -253,9 +256,9 @@ permit(principal in Role::"billing-reader", action == Action::"Document.read", r
 | Path | What |
 |------|------|
 | `spec/` | Normative spec and [conformance vectors](spec/test-vectors/) |
-| `crates/kith-core` | Keys, WebAuthn, signer policies, KEL, aliases, JWS, sessions and delegation, access tokens, TOTP, Cedar authz, bundle file checks, verified-domain proofs, vault, policy DAG, revocations, beacons (drand, NIST 2.0), OpenTimestamps |
+| `crates/kith-core` | Keys, WebAuthn, signer policies, KEL, aliases, JWS, sessions, agent instances and delegation, access tokens, TOTP, Cedar authz, bundle file checks, verified-domain proofs, vault, policy DAG, revocations, beacons (drand, NIST 2.0), OpenTimestamps |
 | `crates/kith-hub` | Reference hub: KEL registry, challenge login, token exchange, TOTP, co-signer, verified email, phone and domain contacts (TXT, CNAME or HTML-file proof, witnessed by any hub), OpenID Connect provider with passkey login (or a phone's passkey, by QR code), step-up and enrollment pages, an account page that sets up an authenticator app, public profile and `whoami` views, names in a verified domain with WebFinger, org pages with policy drafts for the org's keys to sign, SQLite state store, rate limits, admin API, block store and IPFS-gateway route, revocation feeds and heartbeats |
-| `crates/kith-cli` | `kith` binary, including the local bundle editor (`kith bundle edit`) |
+| `crates/kith-cli` | `kith` binary, including the local bundle editor (`kith bundle edit`) and `kith agent` for instances of an agent device |
 | `packages/js` | `@kith/auth`: verifier, Cedar engine (wasm), GraphQL middleware, browser client, policy DAG slices, revocation follower, beacon verifiers |
 | `packages/python` | `kith-auth`: verifier, Cedar engine (cedarpy), graphql-core middleware |
 | `examples/` | Shared policy bundle, GraphQL schema and data used by every example and test |

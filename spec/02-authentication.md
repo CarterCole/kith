@@ -136,6 +136,7 @@ Enrollment from a browser:
 |----------|-----|-----|
 | software device key | device's aal (default 1) | `swk` |
 | agent device key (§1.3.3) | 1 | `swk`, `agent` |
+| agent instance: a key the agent device certified (§3.2.1) | 1 | `swk`, `agent`, and the token's `inst` |
 | hardware or passkey session chain | device's aal | `hwk` |
 | passkey assertion with UV | device's aal (default 2) | `hwk`, `user` |
 | passkey assertion without UV | at most 1 | `hwk` |

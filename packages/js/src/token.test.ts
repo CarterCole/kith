@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
-import { createAttestationVerifier, createVerifier, principalFromClaims, KithAuthError } from "./token.ts";
+import { createAttestationVerifier, createVerifier, principalFromClaims, KithAuthError, type AccessClaims } from "./token.ts";
+import { Engine } from "./authz.ts";
 
 test("verifies an at+jwt and maps claims to a principal", async () => {
   const { publicKey, privateKey } = await generateKeyPair("EdDSA", { crv: "Ed25519" });
@@ -20,11 +21,29 @@ test("verifies an at+jwt and maps claims to a principal", async () => {
   await assert.rejects(createVerifier({ issuer: "http://hub", audience: "other", jwks: { keys: [jwk] } })(token));
 });
 
+// A policy reads the instance as principal.inst (spec 3.2.1, 4.2): it can refuse a swarm's
+// workers an action, a token with no instance is not one, and nothing but the claim makes one.
+test("a policy reads the instance label", () => {
+  const engine = new Engine({
+    version: 1,
+    policies: 'permit(principal, action, resource);\nforbid(principal, action == Action::"Mutation.pay", resource) when { principal has inst && principal.inst like "worker-*" };',
+  } as any);
+  const mayPay = (inst?: string, attr?: string) => {
+    const c: AccessClaims = { iss: "i", sub: "did:kith:ada", aud: "a", iat: 0, exp: 1, jti: "j", groups: [], roles: [], attrs: attr ? { inst: attr } : {}, aal: 1, amr: ["swk", "agent"], inst };
+    return engine.authorize(principalFromClaims(c), "Mutation.pay", { type: "Operation", id: "Mutation.pay" }, {}).allowed;
+  };
+  assert.equal(mayPay("worker-7"), false, "a worker is refused");
+  assert.equal(mayPay("planner"), true, "another label is not the one the policy names");
+  assert.equal(mayPay(), true, "no instance, no match");
+  assert.equal(mayPay(undefined, "worker-7"), true, "an attribute named inst is not an instance");
+  assert.equal(mayPay("worker-7", "planner"), false, "the claim wins over an attribute of that name");
+});
+
 const vectors = JSON.parse(readFileSync(new URL("../../../spec/test-vectors/tokens.json", import.meta.url), "utf8"));
 
 // The same cases every implementation runs (spec 3.5): a resource server accepts a
 // token if and only if the vector says so.
-for (const c of vectors.cases as { name: string; token: string; valid: boolean; claims?: Record<string, unknown>; resource_org?: string; groups_kept?: string[] }[]) {
+for (const c of vectors.cases as { name: string; token: string; valid: boolean; claims?: Record<string, unknown>; principal_inst?: string | null; resource_org?: string; groups_kept?: string[] }[]) {
   test(`token vectors: ${c.name}`, async () => {
     const verify = createVerifier({ issuer: vectors.issuer, audience: vectors.audience, jwks: vectors.jwks, clockTolerance: vectors.leeway, now: () => vectors.now });
     if (!c.valid) {
@@ -33,6 +52,8 @@ for (const c of vectors.cases as { name: string; token: string; valid: boolean; 
     }
     const got = await verify(c.token);
     for (const [k, v] of Object.entries(c.claims ?? {})) assert.deepEqual((got as any)[k], v, k);
+    // The instance label reaches policies as the principal's `inst`, from the claim alone.
+    if ("principal_inst" in c) assert.equal(principalFromClaims(got).attrs.inst ?? null, c.principal_inst, "principal inst");
     if (c.resource_org) {
       // A resource server configured with an org keeps memberships only from that org (spec 10.8).
       const scoped = await createVerifier({ issuer: vectors.issuer, audience: vectors.audience, jwks: vectors.jwks, clockTolerance: vectors.leeway, now: () => vectors.now, org: c.resource_org })(c.token);

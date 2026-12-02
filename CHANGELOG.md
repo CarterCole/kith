@@ -4,6 +4,27 @@ Kith is a draft. The format will change until v1, so entries record what changed
 behaviour, not a promise about compatibility. Versions follow the workspace version in
 `Cargo.toml`.
 
+## Unreleased
+
+### Added
+
+- **Agent instances** (spec §3.2.1). One agent device certifies short-lived keys that other
+  processes made, so a swarm of agents runs under one identity without a key log event
+  for each. A child makes its own key (`kith agent key`), the parent signs a grant for it
+  with a label (`kith agent certify --label`, from an agent device only) and the child
+  signs in with the key and the grant (`kith agent login`, no home needed). Core:
+  `session::certify_child`, `SessionKey::from_grant`, `session::check_instance_label`.
+- **`inst`**, an optional grant claim: the label, 1 to 64 characters of `A-Z a-z 0-9 . _ :
+  -`, signed by the parent. A verifier refuses a grant, and a resource server a token,
+  with an `inst` that is anything else. It reaches the hub's access token (and the
+  delegated token of a delegation an instance signed) and Cedar as `principal.inst`, and
+  `GET /v1/whoami`. It is additive: verifiers that don't know it ignore it, and a grant
+  without it is still a device's own session. Rust, JS and Python accept and expose it
+  (`tokens.json` has the cases). Certifying from JS or Python is not there yet.
+- An instance's grant is capped like any other (a day, AAL 1 for an agent device); only a
+  device with the `session` cap certifies; a child cannot certify another; revoking the
+  parent device ends every child at once.
+
 ## 0.5.0 (2026-11-26)
 
 ### Added

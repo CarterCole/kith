@@ -252,6 +252,10 @@ pub(crate) struct Challenge {
 pub struct Authn {
     pub st: KeyState,
     pub dev: Option<String>,
+    /// The agent instance that signed in (spec §3.2.1), from the label its parent signed
+    /// into the grant. Only a session chain has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inst: Option<String>,
     pub aal: u8,
     pub amr: Vec<String>,
     pub auth_time: i64,
@@ -436,6 +440,7 @@ impl Authn {
         attrs.extend(more.attrs);
         Authn {
             dev: more.dev.or_else(|| self.dev.clone()),
+            inst: more.inst.or_else(|| self.inst.clone()),
             alias: more.alias.or_else(|| self.alias.clone()),
             aal,
             amr,
@@ -952,6 +957,7 @@ impl Hub {
         Ok(Authn {
             st,
             dev,
+            inst: None,
             aal,
             amr,
             auth_time: now(),
@@ -1065,6 +1071,7 @@ impl Hub {
             aal: a.aal,
             amr: a.amr.clone(),
             dev: a.dev.clone(),
+            inst: a.inst.clone(),
             act,
             cap,
             cnf: None,
@@ -1401,6 +1408,9 @@ fn token_exchange(h: &Hub, req: &TokenReq) -> ApiResult<Value> {
             let mut a = Authn {
                 st,
                 dev: Some(v.device.id.clone()),
+                // The parent signed the label into the grant, so neither the child nor
+                // this hub can have chosen it.
+                inst: v.grant.inst.clone(),
                 aal: v.aal,
                 amr: {
                     let mut amr = vec![match v.device.kind {
@@ -1446,7 +1456,8 @@ fn token_exchange(h: &Hub, req: &TokenReq) -> ApiResult<Value> {
             // The delegate's assurance, not the delegator's, describes this session. `dev`
             // is the delegator's device that signed the grant, so a `device` revocation
             // stops its delegations here and at followers, as it stops its sign-ins.
-            let a = Authn { st, dev: Some(chain.device.id.clone()), aal: actor.aal, amr: vec!["delegated".into()], auth_time: t, alias: None, attrs: Map::new() };
+            // `inst` goes with `dev`: it names the instance whose grant signed the delegation.
+            let a = Authn { st, dev: Some(chain.device.id.clone()), inst: chain.grant.inst.clone(), aal: actor.aal, amr: vec!["delegated".into()], auth_time: t, alias: None, attrs: Map::new() };
             h.issue(&a, &audience, Some((actor.did.clone(), d.cap.clone())))
         }
         other => Err(ApiError::bad(
@@ -1928,6 +1939,7 @@ mod tests {
         let signed_in_by = |amr: &[&str]| Authn {
             st: st.clone(),
             dev: None,
+            inst: None,
             aal: 1,
             amr: amr.iter().map(|m| m.to_string()).collect(),
             auth_time: now(),

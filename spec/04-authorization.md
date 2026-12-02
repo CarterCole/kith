@@ -77,7 +77,7 @@ that is not a DID; and a `Group::"x"` or `Role::"x"` in a rule or policy that na
 
 | Cedar entity | Kith meaning |
 |--------------|--------------|
-| `User::"<did>"` | the principal. Attributes are the merged attrs plus `aal` and `amr`. Parents are its groups and roles. |
+| `User::"<did>"` | the principal. Attributes are the merged attrs plus `aal`, `amr` and, for an agent instance, `inst` (§3.2.1, §3.5). Parents are its groups and roles. |
 | `Group::"<name>"`, `Role::"<name>"` | sets. They have no attributes. Membership is expressed as entity parents. |
 | `Action::"<Type>.<field>"` | GraphQL fields and other named operations. |
 | `Operation::"<Type>.<field>"` | the resource used for root operations. |

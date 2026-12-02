@@ -32,6 +32,9 @@ class AccessClaims:
     attrs: dict[str, Any] = field(default_factory=dict)
     amr: list[str] = field(default_factory=list)
     dev: str | None = None
+    #: The agent instance that signed in (spec 3.2.1): the label its parent device signed into
+    #: the grant of a key another process made. Policies read it as ``principal.inst``.
+    inst: str | None = None
     act: dict | None = None
     cap: list[dict] | None = None
     cnf: dict | None = None
@@ -48,9 +51,12 @@ class AccessClaims:
         return replace(self, groups=[], roles=[], assumed=None)
 
     def principal(self) -> Principal:
+        # ``inst`` is the claim's alone: an attribute of that name must not make a principal
+        # look like an agent instance, or hide that it is not one.
+        attrs = {k: v for k, v in self.attrs.items() if k != "inst"}
         return Principal(
             id=self.sub,
-            attrs={**self.attrs, "aal": self.aal, "amr": self.amr},
+            attrs={**attrs, "aal": self.aal, "amr": self.amr, **({} if self.inst is None else {"inst": self.inst})},
             groups=list(self.groups),
             roles=list(self.roles),
             actor=(self.act or {}).get("sub"),
@@ -73,6 +79,10 @@ class AccountAttestation:
     provider_iss: str
     account: str
     verified_at: int
+
+
+#: An agent instance label (spec 3.2.1): plain ASCII, so it is safe in logs and patterns.
+_INSTANCE_LABEL = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 
 
 def _number(v: Any) -> bool:
@@ -176,6 +186,8 @@ class Verifier:
             ok = isinstance(pol, dict) and isinstance(pol.get("root"), str) and pol["root"] and type(pol.get("rev")) is int and pol["rev"] >= 0
             if not ok:
                 raise KithAuthError('invalid token: "pol" must be {root, rev}')
+        if "inst" in c and not (isinstance(c["inst"], str) and _INSTANCE_LABEL.fullmatch(c["inst"])):
+            raise KithAuthError('invalid token: "inst" must be 1 to 64 characters of A-Z a-z 0-9 . _ : -')
         if "assumed" in c:
             roles = c.get("roles")
             if not isinstance(c["assumed"], str) or not c["assumed"] or not isinstance(roles, list) or c["assumed"] not in roles:

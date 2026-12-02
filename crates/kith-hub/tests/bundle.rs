@@ -62,6 +62,7 @@ fn sign_in(st: &KeyState) -> Authn {
     Authn {
         st: st.clone(),
         dev: Some("laptop".into()),
+        inst: None,
         aal: 1,
         amr: vec!["swk".into()],
         auth_time: now(),

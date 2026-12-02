@@ -21,6 +21,12 @@ export interface AccessClaims {
   aal: number;
   amr: string[];
   dev?: string;
+  /**
+   * The agent instance that signed in (spec 3.2.1): the label its parent device signed into
+   * the grant of a key another process made. Absent for every other sign-in. Policies read
+   * it as `principal.inst`.
+   */
+  inst?: string;
   act?: { sub: string; act?: unknown };
   cap?: Capability[];
 }
@@ -55,6 +61,9 @@ export interface VerifierOptions {
   /** Seconds since the epoch. Defaults to the system clock; tests pin it. */
   now?: () => number;
 }
+
+/** An agent instance label (spec 3.2.1): plain ASCII, so it is safe in logs and patterns. */
+const INSTANCE_LABEL = /^[A-Za-z0-9._:-]{1,64}$/;
 
 export class KithAuthError extends Error {
   readonly status: number;
@@ -118,6 +127,9 @@ export function createVerifier(opts: VerifierOptions) {
           throw new Error('"assumed" must be one of "roles"');
         }
       }
+      if ("inst" in payload && (typeof payload.inst !== "string" || !INSTANCE_LABEL.test(payload.inst))) {
+        throw new Error('"inst" must be 1 to 64 characters of A-Z a-z 0-9 . _ : -');
+      }
       const c = payload as unknown as Partial<AccessClaims>;
       const claims = { ...c, groups: c.groups ?? [], roles: c.roles ?? [], attrs: c.attrs ?? {}, amr: c.amr ?? [] } as AccessClaims;
       return opts.org === undefined ? claims : forOrg(claims, opts.org);
@@ -178,9 +190,12 @@ export function bearerToken(header: string | null | undefined): string | undefin
 }
 
 export function principalFromClaims(c: AccessClaims): Principal {
+  // `inst` is the claim's alone: an attribute of that name must not make a principal look
+  // like an agent instance, or hide that it is not one.
+  const { inst: _, ...attrs } = c.attrs;
   return {
     id: c.sub,
-    attrs: { ...c.attrs, aal: c.aal, amr: c.amr },
+    attrs: { ...attrs, aal: c.aal, amr: c.amr, ...(c.inst === undefined ? {} : { inst: c.inst }) },
     groups: c.groups,
     roles: c.roles,
     actor: c.act?.sub,

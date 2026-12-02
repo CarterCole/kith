@@ -193,6 +193,10 @@ present when it signs, so enrollment is refused unless `aal` is 1 and `caps` is
 like a software key (§2.3), and its logins carry `amr: agent` besides `swk` (§2.5), so
 a policy can require or exclude agents. Revoke one like any device.
 
+One agent device can stand for many short-lived instances without a key log event for
+each. It certifies a key the instance made, with a label, in a grant (§3.2.1), and
+revoking the device ends them all.
+
 A key that cannot be exported still proves only possession. NIST SP 800-63B counts a
 single-factor cryptographic device as AAL1; what lifts a `hardware` device to AAL3 is an
 activation factor the chip enforces on every use. So a bare Secure Enclave key is

@@ -6,7 +6,8 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from kith import KithAuthError, Verifier
+from kith import Engine, KithAuthError, Resource, Verifier
+from kith.token import AccessClaims
 
 
 def make(aud="api", typ="at+jwt"):
@@ -35,6 +36,25 @@ def test_wrong_audience_and_typ():
         Verifier("http://hub", "api", jwks=jwks).verify(tok)
 
 
+def test_a_policy_reads_the_instance_label():
+    """A policy reads the instance as principal.inst (spec 3.2.1, 4.2): it can refuse a swarm's
+    workers an action, a token with no instance is not one, and nothing but the claim makes one."""
+    engine = Engine({
+        "version": 1,
+        "policies": 'permit(principal, action, resource);\nforbid(principal, action == Action::"Mutation.pay", resource) when { principal has inst && principal.inst like "worker-*" };',
+    })
+
+    def may_pay(inst=None, attr=None):
+        c = AccessClaims(iss="i", sub="did:kith:ada", aud="a", iat=0, exp=1, jti="j", aal=1, amr=["swk", "agent"], attrs={"inst": attr} if attr else {}, inst=inst)
+        return engine.authorize(c.principal(), "Mutation.pay", Resource("Operation", "Mutation.pay"), {}).allowed
+
+    assert may_pay("worker-7") is False, "a worker is refused"
+    assert may_pay("planner") is True, "another label is not the one the policy names"
+    assert may_pay() is True, "no instance, no match"
+    assert may_pay(attr="worker-7") is True, "an attribute named inst is not an instance"
+    assert may_pay("worker-7", "planner") is False, "the claim wins over an attribute of that name"
+
+
 VECTORS = json.loads((Path(__file__).parents[3] / "spec/test-vectors/tokens.json").read_text())
 
 
@@ -49,6 +69,9 @@ def test_token_vectors(case):
     got = verifier.verify(case["token"])
     for name, want in case.get("claims", {}).items():
         assert getattr(got, name) == want, name
+    if "principal_inst" in case:
+        # The instance label reaches policies as the principal's `inst`, from the claim alone.
+        assert got.principal().attrs.get("inst") == case["principal_inst"], "principal inst"
     if "resource_org" in case:
         # A resource server configured with an org keeps memberships only from that org (spec 10.8).
         scoped = Verifier(VECTORS["issuer"], VECTORS["audience"], jwks=VECTORS["jwks"], leeway=VECTORS["leeway"], now=lambda: VECTORS["now"], org=case["resource_org"]).verify(case["token"])
