@@ -12,6 +12,9 @@
 //! Records are JSON in a `data` column, next to the columns the hub queries by
 //! (expiry, session id, DID, client id). One connection behind a mutex is plenty for
 //! a reference hub; SQLite serialises writers anyway.
+//!
+//! With telemetry on, each method is a span (`db.system` sqlite, `db.operation` the
+//! method's name) inside the request that called it; never with its arguments.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -128,6 +131,7 @@ impl Store {
 
     /// Move state that earlier hubs kept in JSON files into the database, once. Each
     /// file is renamed `*.imported` afterwards.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "import_json_files"))]
     pub fn import_json_files(&self, dir: &Path) -> anyhow::Result<()> {
         let done = |p: std::path::PathBuf| std::fs::rename(&p, p.with_extension("json.imported"));
         let totp = dir.join("totp.json");
@@ -175,6 +179,7 @@ impl Store {
     }
 
     /// Drop what has expired.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "sweep"))]
     pub fn sweep(&self, t: i64) -> anyhow::Result<()> {
         self.with(|c| {
             c.execute(
@@ -195,6 +200,7 @@ impl Store {
     }
 
     /// Row counts, for the admin API.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "counts"))]
     pub fn counts(&self) -> anyhow::Result<Value> {
         self.with(|c| {
             let count = |table: &str| -> anyhow::Result<i64> {
@@ -216,6 +222,7 @@ impl Store {
 
     // ------------------------------------------------------------ sign-in requests
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_request"))]
     pub(crate) fn put_request(&self, id: &str, r: &AuthRequest) -> anyhow::Result<()> {
         self.with(|c| {
             Ok(c.execute(
@@ -226,6 +233,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "request"))]
     pub(crate) fn request(&self, id: &str) -> anyhow::Result<Option<AuthRequest>> {
         self.with(|c| {
             one(
@@ -237,6 +245,7 @@ impl Store {
     }
 
     /// Change a stored request in place; `false` when there is none.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "update_request"))]
     pub(crate) fn update_request(
         &self,
         id: &str,
@@ -261,6 +270,7 @@ impl Store {
     }
 
     /// Remove and return a request: exactly one caller gets it.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "take_request"))]
     pub(crate) fn take_request(&self, id: &str) -> anyhow::Result<Option<AuthRequest>> {
         self.with(|c| {
             one(
@@ -273,6 +283,7 @@ impl Store {
 
     // ------------------------------------------------------------ codes
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_code"))]
     pub(crate) fn put_code(&self, code: &str, g: &CodeGrant) -> anyhow::Result<()> {
         self.with(|c| {
             Ok(c.execute(
@@ -283,6 +294,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "take_code"))]
     pub(crate) fn take_code(&self, code: &str) -> anyhow::Result<Option<CodeGrant>> {
         self.with(|c| {
             one(
@@ -294,17 +306,20 @@ impl Store {
     }
 
     /// Unredeemed codes of a hub session (by its public `sid`) die with it.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "delete_codes_of_session"))]
     pub(crate) fn delete_codes_of_session(&self, sid: &str) -> anyhow::Result<usize> {
         self.with(|c| Ok(c.execute("DELETE FROM oidc_codes WHERE sid = ?1", params![sid])?))
     }
 
     // ------------------------------------------------------------ hub sessions
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_session"))]
     pub(crate) fn put_session(&self, cookie: &str, s: &SsoSession) -> anyhow::Result<()> {
         self.with(|c| Ok(c.execute("INSERT INTO oidc_sessions (key, sid, did, expires, data) VALUES (?1, ?2, ?3, ?4, ?5)", params![key(cookie), s.id, s.authn.st.did, s.expires, json(s)?]).map(drop)?))
     }
 
     /// The live session behind a cookie.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "session"))]
     pub(crate) fn session(&self, cookie: &str) -> anyhow::Result<Option<SsoSession>> {
         self.with(|c| {
             one(
@@ -317,6 +332,7 @@ impl Store {
 
     /// Note that `client_id` got tokens in the session behind `cookie`, and return
     /// the session's public id.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "session_add_client"))]
     pub(crate) fn session_add_client(
         &self,
         cookie: &str,
@@ -340,6 +356,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "take_session"))]
     pub(crate) fn take_session(&self, cookie: &str) -> anyhow::Result<Option<SsoSession>> {
         self.with(|c| {
             one(
@@ -350,6 +367,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "take_session_by_sid"))]
     pub(crate) fn take_session_by_sid(&self, sid: &str) -> anyhow::Result<Option<SsoSession>> {
         self.with(|c| {
             one(
@@ -360,6 +378,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "take_sessions_of"))]
     pub(crate) fn take_sessions_of(&self, did: &str) -> anyhow::Result<Vec<SsoSession>> {
         self.with(|c| {
             many(
@@ -371,18 +390,21 @@ impl Store {
     }
 
     /// Live sessions, the ones ending last first; all of them, or one identity's.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "sessions"))]
     pub(crate) fn sessions(&self, did: Option<&str>) -> anyhow::Result<Vec<SsoSession>> {
         self.with(|c| many(c, "SELECT data FROM oidc_sessions WHERE expires > ?1 AND (?2 IS NULL OR did = ?2) ORDER BY expires DESC", params![now(), did]))
     }
 
     // ------------------------------------------------------------ refresh tokens
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_refresh"))]
     pub(crate) fn put_refresh(&self, token: &str, g: &RefreshGrant) -> anyhow::Result<()> {
         self.with(|c| {
             Ok(c.execute("INSERT INTO oidc_refresh (key, client_id, did, sid, expires, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![key(token), g.client_id, g.authn.st.did, g.sid, g.expires, json(g)?]).map(drop)?)
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "take_refresh"))]
     pub(crate) fn take_refresh(&self, token: &str) -> anyhow::Result<Option<RefreshGrant>> {
         self.with(|c| {
             one(
@@ -395,6 +417,7 @@ impl Store {
 
     /// Revoke refresh tokens by identity, client, hub session, or any combination
     /// of those. With no filter, none.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "revoke_refresh"))]
     pub(crate) fn revoke_refresh(
         &self,
         did: Option<&str>,
@@ -409,6 +432,7 @@ impl Store {
 
     // ------------------------------------------------------------ consent
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "grant"))]
     pub(crate) fn grant<'a>(
         &self,
         did: &str,
@@ -424,6 +448,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "granted_scopes"))]
     pub(crate) fn granted_scopes(
         &self,
         did: &str,
@@ -438,6 +463,7 @@ impl Store {
     }
 
     /// Every client an identity agreed to share with: (client id, scopes, first granted).
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "grants_of"))]
     pub(crate) fn grants_of(
         &self,
         did: &str,
@@ -459,6 +485,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "revoke_grant"))]
     pub(crate) fn revoke_grant(&self, did: &str, client_id: &str) -> anyhow::Result<usize> {
         self.with(|c| {
             Ok(c.execute(
@@ -470,12 +497,14 @@ impl Store {
 
     // ------------------------------------------------------------ registered clients
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_client"))]
     pub(crate) fn put_client(&self, client: &Client) -> anyhow::Result<()> {
         self.with(|c| {
             Ok(c.execute("INSERT INTO oidc_clients (client_id, created, data) VALUES (?1, ?2, ?3) ON CONFLICT(client_id) DO UPDATE SET data = excluded.data", params![client.client_id, now(), json(client)?]).map(drop)?)
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "client"))]
     pub(crate) fn client(&self, id: &str) -> anyhow::Result<Option<Client>> {
         self.with(|c| {
             one(
@@ -486,6 +515,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "clients"))]
     pub(crate) fn clients(&self) -> anyhow::Result<Vec<Client>> {
         self.with(|c| {
             many(
@@ -498,6 +528,7 @@ impl Store {
 
     /// Delete a registered client with everything that referred to it: consent,
     /// refresh tokens, codes.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "delete_client"))]
     pub(crate) fn delete_client(&self, id: &str) -> anyhow::Result<bool> {
         self.with(|c| {
             let n = c.execute("DELETE FROM oidc_clients WHERE client_id = ?1", params![id])?;
@@ -509,10 +540,12 @@ impl Store {
 
     // ------------------------------------------------------------ TOTP, co-signers
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "totp"))]
     pub(crate) fn totp(&self, did: &str) -> anyhow::Result<Option<TotpRecord>> {
         self.with(|c| read_totp(c, did))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_totp"))]
     pub(crate) fn put_totp(&self, did: &str, r: &TotpRecord) -> anyhow::Result<()> {
         self.with(|c| write_totp(c, did, r))
     }
@@ -520,6 +553,7 @@ impl Store {
     /// Read `did`'s TOTP record, let `f` change it, and write it back, all while
     /// holding the connection. Two attempts at once therefore can't both see the
     /// old failure count or the old last step. `None`: nothing is enrolled.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "update_totp"))]
     pub(crate) fn update_totp<R>(
         &self,
         did: &str,
@@ -536,10 +570,12 @@ impl Store {
     }
 
     /// Forget `did`'s authenticator. `true` if one was enrolled.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "delete_totp"))]
     pub(crate) fn delete_totp(&self, did: &str) -> anyhow::Result<bool> {
         self.with(|c| Ok(c.execute("DELETE FROM totp WHERE did = ?1", params![did])? > 0))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "cosigner"))]
     pub(crate) fn cosigner(&self, did: &str) -> anyhow::Result<Option<LocalSigner>> {
         self.with(|c| {
             Ok(
@@ -552,6 +588,7 @@ impl Store {
 
     /// Save a policy draft for `org` (spec §8.9). Drafts older than `ttl` seconds go, and
     /// an org keeps at most `cap`: the oldest make room.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_draft"))]
     pub(crate) fn put_draft(&self, id: &str, org: &str, created: i64, data: &Value, ttl: i64, cap: usize) -> anyhow::Result<()> {
         self.with(|c| {
             c.execute("DELETE FROM org_drafts WHERE created < ?1", params![created.saturating_sub(ttl)])?;
@@ -564,11 +601,13 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "draft"))]
     pub(crate) fn draft(&self, id: &str) -> anyhow::Result<Option<Value>> {
         self.with(|c| one(c, "SELECT data FROM org_drafts WHERE id = ?1", params![id]))
     }
 
     /// An org's drafts, newest first.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "drafts"))]
     pub(crate) fn drafts(&self, org: &str) -> anyhow::Result<Vec<Value>> {
         self.with(|c| {
             let mut q = c.prepare("SELECT data FROM org_drafts WHERE org = ?1 ORDER BY created DESC, id")?;
@@ -581,11 +620,13 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "delete_draft"))]
     pub(crate) fn delete_draft(&self, id: &str) -> anyhow::Result<bool> {
         self.with(|c| Ok(c.execute("DELETE FROM org_drafts WHERE id = ?1", params![id])? > 0))
     }
 
     /// The hub-held co-signer key for `did`, created on first use.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "cosigner_or_create"))]
     pub(crate) fn cosigner_or_create(&self, did: &str) -> anyhow::Result<LocalSigner> {
         self.with(|c| {
             if let Some(v) =
@@ -606,6 +647,7 @@ impl Store {
 
     /// Remember which identity a passkey created at sign-up (spec §7.11) belongs to.
     /// Its user handle was chosen before the identity existed, so it can't be the DID.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_handle"))]
     pub(crate) fn put_handle(&self, handle: &str, did: &str) -> anyhow::Result<()> {
         self.with(|c| {
             c.execute(
@@ -616,6 +658,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "did_for_handle"))]
     pub fn did_for_handle(&self, handle: &str) -> anyhow::Result<Option<String>> {
         self.with(|c| {
             Ok(c.query_row(
@@ -631,6 +674,7 @@ impl Store {
 
     /// Record that the upstream account `alias` belongs to `did`, made at sign-up
     /// (spec §7.11). `false` when the account is already linked to an identity.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_provider_link"))]
     pub(crate) fn put_provider_link(&self, alias: &str, did: &str) -> anyhow::Result<bool> {
         self.with(|c| {
             Ok(c.execute(
@@ -640,6 +684,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "provider_link"))]
     pub(crate) fn provider_link(&self, alias: &str) -> anyhow::Result<Option<String>> {
         self.with(|c| {
             Ok(c.query_row(
@@ -652,6 +697,7 @@ impl Store {
     }
 
     /// The upstream accounts linked to `did` at sign-up.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "provider_links_of"))]
     pub(crate) fn provider_links_of(&self, did: &str) -> anyhow::Result<Vec<String>> {
         self.with(|c| {
             let mut stmt =
@@ -661,6 +707,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "del_provider_link"))]
     pub(crate) fn del_provider_link(&self, alias: &str) -> anyhow::Result<()> {
         self.with(|c| {
             c.execute(
@@ -675,6 +722,7 @@ impl Store {
 
     /// Keep the best proof seen for `did` (spec §7.12); returns the best now on record.
     /// The nonce is stored as the same 64 bits it is hashed as.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_work"))]
     pub(crate) fn put_work(&self, did: &str, bits: u32, nonce: u64) -> anyhow::Result<u32> {
         self.with(|c| {
             c.execute(
@@ -686,6 +734,7 @@ impl Store {
     }
 
     /// `(bits, nonce)` of the best proof on record.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "work_for"))]
     pub fn work_for(&self, did: &str) -> anyhow::Result<Option<(u32, u64)>> {
         self.with(|c| {
             Ok(c.query_row(
@@ -700,6 +749,7 @@ impl Store {
     // ------------------------------------------------------------ replay cache, rate limits
 
     /// `true` the first time `jti` is presented; it is remembered until `expires`.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "first_use"))]
     pub(crate) fn first_use(&self, jti: &str, expires: i64, t: i64) -> anyhow::Result<bool> {
         self.with(|c| {
             c.execute("DELETE FROM seen_jti WHERE expires <= ?1", params![t])?;
@@ -714,6 +764,7 @@ impl Store {
 
     /// Remember a code sent to `address` for `did`, replacing any earlier one. Only
     /// its hash is kept.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_contact_code"))]
     pub(crate) fn put_contact_code(
         &self,
         did: &str,
@@ -731,6 +782,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "drop_contact_code"))]
     pub(crate) fn drop_contact_code(&self, did: &str, address: &str) -> anyhow::Result<()> {
         self.with(|c| {
             Ok(c.execute(
@@ -744,6 +796,7 @@ impl Store {
     /// Check a code. The right one is spent and makes `did` the holder of `address`
     /// as of `t`, taking it from anyone else (who loses `public` with it). A wrong
     /// one counts, and the code is gone after [`CODE_TRIES`] of them.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "confirm_contact"))]
     pub(crate) fn confirm_contact(
         &self,
         did: &str,
@@ -787,6 +840,7 @@ impl Store {
     /// Make `did` the holder of `address` as of `t` without a code: the caller has shown
     /// proof some other way (a published record, spec 7.8.3). Same rule as a confirmed
     /// code: whoever proves it last holds it, and the old holder's publication ends.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "hold_contact"))]
     pub(crate) fn hold_contact(&self, did: &str, address: &str, t: i64) -> anyhow::Result<ContactRecord> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
@@ -802,6 +856,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "contacts_of"))]
     pub(crate) fn contacts_of(&self, did: &str) -> anyhow::Result<Vec<ContactRecord>> {
         self.with(|c| {
             let mut stmt = c.prepare("SELECT address, did, verified_at, public FROM contacts WHERE did = ?1 ORDER BY address")?;
@@ -810,10 +865,12 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "contact"))]
     pub(crate) fn contact(&self, address: &str) -> anyhow::Result<Option<ContactRecord>> {
         self.with(|c| read_contact(c, address))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "set_contact_public"))]
     pub(crate) fn set_contact_public(
         &self,
         did: &str,
@@ -828,6 +885,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "delete_contact"))]
     pub(crate) fn delete_contact(&self, did: &str, address: &str) -> anyhow::Result<bool> {
         self.with(|c| {
             Ok(c.execute(
@@ -839,6 +897,7 @@ impl Store {
 
     // ------------------------------------------------------------ names in a domain
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_name"))]
     pub(crate) fn put_name(&self, n: &NameRecord) -> anyhow::Result<()> {
         self.with(|c| {
             c.execute(
@@ -850,15 +909,18 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "name"))]
     pub(crate) fn name(&self, domain: &str, local: &str) -> anyhow::Result<Option<NameRecord>> {
         self.with(|c| Ok(c.query_row("SELECT domain, local, did, set_by, created FROM namespace_names WHERE domain = ?1 AND local = ?2", params![domain, local], read_name).optional()?))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "delete_name"))]
     pub(crate) fn delete_name(&self, domain: &str, local: &str) -> anyhow::Result<bool> {
         self.with(|c| Ok(c.execute("DELETE FROM namespace_names WHERE domain = ?1 AND local = ?2", params![domain, local])? > 0))
     }
 
     /// The names `set_by` gave out under `domain`.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "names_in"))]
     pub(crate) fn names_in(&self, domain: &str, set_by: &str) -> anyhow::Result<Vec<NameRecord>> {
         self.with(|c| {
             let mut stmt = c.prepare("SELECT domain, local, did, set_by, created FROM namespace_names WHERE domain = ?1 AND set_by = ?2 ORDER BY local")?;
@@ -867,11 +929,13 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "count_names_by"))]
     pub(crate) fn count_names_by(&self, domain: &str, set_by: &str) -> anyhow::Result<i64> {
         self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM namespace_names WHERE domain = ?1 AND set_by = ?2", params![domain, set_by], |r| r.get(0))?))
     }
 
     /// Every name that points at `did`, whoever gave it.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "names_for"))]
     pub(crate) fn names_for(&self, did: &str) -> anyhow::Result<Vec<NameRecord>> {
         self.with(|c| {
             let mut stmt = c.prepare("SELECT domain, local, did, set_by, created FROM namespace_names WHERE did = ?1 ORDER BY domain, local")?;
@@ -882,6 +946,7 @@ impl Store {
 
     /// Count one attempt in `bucket`. `Some(seconds)` when `limit` is exceeded: how
     /// long until the window resets. A limit with `max == 0` never trips.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "hit"))]
     pub(crate) fn hit(
         &self,
         bucket: &str,

@@ -44,6 +44,7 @@ use kith_core::revoke::{Entry, Heartbeat, Revocation};
 use kith_core::session::KelResolver;
 use kith_core::token::PolicyRef;
 
+use crate::telemetry::SendTraced;
 use crate::{read_json, write_json, ApiError, ApiResult, Hub};
 
 /// Largest block the hub accepts.
@@ -74,7 +75,7 @@ impl BeaconSource {
         Ok(match self {
             BeaconSource::None => None,
             BeaconSource::Drand { base, chain } => {
-                let v: Value = http.get(format!("{base}/{chain}/public/latest")).send().await?.error_for_status()?.json().await?;
+                let v: Value = http.get(format!("{base}/{chain}/public/latest")).send_traced().await?.error_for_status()?.json().await?;
                 Some(BeaconValue::Drand {
                     chain: chain.clone(),
                     round: v["round"].as_u64().ok_or_else(|| anyhow::anyhow!("drand: no round"))?,
@@ -82,7 +83,7 @@ impl BeaconSource {
                 })
             }
             BeaconSource::Nist2 { base } => {
-                let v: Value = http.get(format!("{base}/pulse/last")).send().await?.error_for_status()?.json().await?;
+                let v: Value = http.get(format!("{base}/pulse/last")).send_traced().await?.error_for_status()?.json().await?;
                 Some(BeaconValue::Nist2 { pulse: v["pulse"].clone() })
             }
         })
@@ -293,12 +294,22 @@ pub async fn heartbeat_loop(hub: Arc<Hub>) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("heartbeat: beacon unavailable ({e}); signing without one");
+                tracing::warn!(
+                    exception.message = %format_args!("{e:#}"),
+                    exception.stacktrace = %format_args!("{e:?}"),
+                    "heartbeat: beacon unavailable; signing without one"
+                );
                 None
             }
         };
         for org in orgs {
             if let Err(e) = hub.orgs.beat(&org, beacon.clone()) {
                 eprintln!("heartbeat for {org}: {e}");
+                tracing::error!(
+                    exception.message = %format_args!("{e:#}"),
+                    exception.stacktrace = %format_args!("{e:?}"),
+                    "heartbeat for {org} failed"
+                );
             }
         }
     }

@@ -31,6 +31,17 @@ axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 clap = { version = "4", features = ["derive", "env"] }
 hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"] }
+# OpenTelemetry export over OTLP/HTTP (docs/telemetry.md); the same versions as
+# opensourcellmrouter.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+opentelemetry = "0.32"
+opentelemetry_sdk = { version = "0.32", features = ["rt-tokio", "metrics", "logs"] }
+opentelemetry-otlp = { version = "0.32", default-features = false, features = [
+    "http-proto", "reqwest-blocking-client", "trace", "metrics", "logs",
+] }
+opentelemetry-appender-tracing = "0.32"
+tracing-opentelemetry = "0.33"
 
 # RSA key generation is painfully slow unoptimized.
 [profile.dev.package.num-bigint-dig]

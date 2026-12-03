@@ -413,6 +413,7 @@ async fn load_people(
     let fetched = async {
         let r = reqwest::Client::new()
             .get(&url)
+            .headers(kith_hub::telemetry::trace_headers())
             .bearer_auth(&token)
             .send()
             .await?;

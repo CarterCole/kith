@@ -4,6 +4,19 @@ Kith is a draft. The format will change until v1, so entries record what changed
 behaviour, not a promise about compatibility. Versions follow the workspace version in
 `Cargo.toml`.
 
+## Unreleased
+
+### Added
+
+- **OpenTelemetry export** (`docs/telemetry.md`), off by default. `kith hub serve
+  --telemetry` sends traces, metrics and logs over OTLP/HTTP: a server span per request
+  that continues the caller's `traceparent`, a span per SQLite access inside it, client
+  spans that send `traceparent` on outbound calls, `http.server.request.duration`,
+  `kith.hub.token.requests` and `kith.hub.kel.appends`, and the hub's stderr lines and
+  500s as log records with the full error chain. With `KITH_TELEMETRY=1` the command line
+  makes one trace per command and sends its `traceparent` to the hub. No keys, tokens,
+  codes, paths or query strings are exported.
+
 ## 0.6.0 (2026-12-01)
 
 ### Added

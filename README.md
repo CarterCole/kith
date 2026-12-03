@@ -126,6 +126,7 @@ kith hub serve --signup                      # let anyone create an account at /
 kith work --bits 24                          # spend compute on your identity; the hub records the best proof
 kith hub serve --admin-token "$TOKEN"        # /v1/admin/…: identities, sessions, consent, clients, the bundle in force
 kith hub serve --behind-proxy --cloudfront-secret "$SECRET"   # behind CloudFront: rate limits per visitor, not per edge
+kith hub serve --telemetry --otlp-endpoint http://localhost:4318   # OpenTelemetry traces, metrics, logs (docs/telemetry.md)
 kith bundle check bundle.json                # before deploying: keys written twice, unknown members, missing sets
 kith bundle edit bundle.json --people people.json   # edit it in your browser, on this machine; save, commit, deploy
 kith alias link 'https://oauth.telegram.org#<your id>'   # let that Telegram account sign in as you
