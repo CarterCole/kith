@@ -11,7 +11,7 @@ rm -rf "$D" && mkdir -p "$D"
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 # On macOS, keys go to the login keychain (and this device's key into the Secure
 # Enclave); each run makes new identities, so drop their keychain items at the end.
-cleanup() { kill "${HUB:-}" "${WFS:-}" 2>/dev/null || true; for h in ada bob phone carol server swarm; do $K --home "$D/$h" keys forget --yes 2>/dev/null || true; done; }
+cleanup() { kill "${HUB:-}" "${WFS:-}" 2>/dev/null || true; for h in ada bob phone carol server swarm acme; do $K --home "$D/$h" keys forget --yes 2>/dev/null || true; done; }
 trap cleanup EXIT
 
 step "create identities (Ada uses an Ethereum wallet as a recovery signer; Bob keeps his keys in a file for now)"
@@ -276,9 +276,11 @@ assert mk in [s['signer'] for s in adds[0]['sigs']],adds[0]['sigs']
 print('the server signed one change as manage, the laptop the next')"
 
 step "org page: a member drafts a change on the hub, and only the org's keys put it in force (spec §8.6.1)"
-# The hub names Carol's org, so it restarts with --org (same data directory).
+# The hub names Carol's org, so it restarts with --org (same data directory). It also
+# takes an admin token now, for the org queue below.
+OPS=ops-secret
 kill "$HUB"; wait "$HUB" 2>/dev/null || true
-$K hub serve --addr 127.0.0.1:$PORT --data "$D/hub" --bundle "$D/bundle.json" --contact-outbox "$D/outbox.jsonl" --org "carol-co=$CAROL" > "$D/hub.log" 2>&1 &
+$K hub serve --addr 127.0.0.1:$PORT --data "$D/hub" --bundle "$D/bundle.json" --contact-outbox "$D/outbox.jsonl" --org "carol-co=$CAROL" --admin-token "$OPS" > "$D/hub.log" 2>&1 &
 HUB=$!
 for _ in $(seq 50); do curl -sf "$KITH_HUB/.well-known/jwks.json" >/dev/null && break; sleep 0.1; done
 BOB=$(cat "$D/bob.did")
@@ -301,5 +303,28 @@ import sys,json;v=json.load(sys.stdin);m=v['bundle']['groups']['staff']['members
 assert '$ADA' in m,m;print('staff now has',len(m),'members; policy at seq',v['policy']['seq'])"
 if $K --home "$D/carol" org approve "$URL" --yes 2>/dev/null; then echo "FAIL: a draft was applied twice"; exit 1; fi
 echo "an applied draft can't be signed again (good)"
+
+step "a new org asks to be named, and the hub's operator approves it from the queue (spec §8.6.2)"
+$K --home "$D/acme" init --keystore file --device-name server > "$D/acme.did" 2>/dev/null
+ACME=$(cat "$D/acme.did")
+$K --home "$D/acme" publish
+refused "is taken" $K --home "$D/acme" org register --name carol-co
+REQ=$($K --home "$D/acme" org register --name acme --note "Anvils, since 1949." | python3 -c "import sys,json;r=json.load(sys.stdin);assert r['state']=='pending',r;print(r['id'])")
+refused "request open" $K --home "$D/acme" org register --name acme-two
+test "$(curl -s -o /dev/null -w '%{http_code}' "$KITH_HUB/orgs/acme")" = 404 || { echo "FAIL: acme has a page before anyone approved it"; exit 1; }
+# Bob is no operator; the operator's admin token is.
+refused "hub-admin" $K --home "$D/bob" org queue
+$K --home "$D/bob" org queue --admin-token "$OPS" | python3 -c "
+import sys,json
+q=json.load(sys.stdin)['requests']
+r=[x for x in q if x['id']=='$REQ'][0]
+c={k['check']:k['ok'] for k in r['checks']}
+assert r['name']=='acme' and r['did']=='$ACME' and r['note']=='Anvils, since 1949.',r
+assert c=={'kel':True,'name':True,'domain':False,'manage':False,'policy':False},c
+print('queue: acme waits, with checks',c)"
+$K --home "$D/bob" org authorize "$REQ" --admin-token "$OPS" | python3 -c "import sys,json;r=json.load(sys.stdin);assert r['state']=='approved' and r['decided_by']=='admin-token',r;print('approved:',r['url'])"
+test "$(curl -s -o /dev/null -w '%{http_code}' "$KITH_HUB/orgs/acme")" = 200 || { echo "FAIL: no page for acme after approval"; exit 1; }
+curl -sf "$KITH_HUB/v1/profile/$ACME" | python3 -c "import sys,json;o=json.load(sys.stdin)['org'];assert o['name']=='acme' and o['source']=='registered',o;print('acme profile: a verified org,',o['page'])"
+$K --home "$D/acme" org requests | python3 -c "import sys,json;r=json.load(sys.stdin)['requests'][0];assert r['state']=='approved',r;print('acme reads its request:',r['state'])"
 
 step "all CLI flows passed"

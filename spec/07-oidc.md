@@ -1058,6 +1058,13 @@ For the hub's operator, under `{issuer}/v1/admin/`. Two credentials open it:
 | `DELETE /v1/admin/clients/{id}` | Deletes a registered client with its grants and refresh tokens. A configured client answers `409`: edit the clients file. |
 | `GET /v1/admin/grants/{did}` | What the identity agreed to share, per client: scopes and when. |
 | `DELETE /v1/admin/grants/{did}/{client_id}` | Withdraws that consent. The client's refresh tokens for the identity die, and it is asked again next time. |
+| `GET /v1/admin/org-requests[?state=…]` | The queue of identities asking to be named as orgs, with evidence and checks (§8.6.2). |
+| `POST /v1/admin/org-requests/{id}/approve`, `…/reject` | Names the org, or rejects the request with a `reason` the org reads (§8.6.2). |
+| `GET /v1/admin/orgs`, `DELETE /v1/admin/orgs/{name}` | Every named org; takes a registered name back (§8.6.2). |
+
+The org routes also take the hub session of an identity in the admin role at AAL 2 or
+more, for the queue page at `/admin/orgs`. A change made that way must carry the hub's
+own `Origin` (§8.6.2).
 
 Adding a client through this API, and a queue of requests to approve or deny, are
 drafted in §7.2.1 and not implemented.
@@ -1356,7 +1363,7 @@ These are the API's views, as JSON. The browser's account page is `GET /whoami` 
 
 | Method, path | Who | Does |
 |--------------|-----|------|
-| `GET /v1/profile/{did}` | anyone, no token | What the log already makes public: `did`, `state` (the folded key state: `manage`, `next`, active `devices`, `revoked`, `aliases`), `events`, `recovery` and `namespaces` (names in verified domains that the domain and the root both vouch for, §7.8.4). `404` for a DID the hub has no log for. |
+| `GET /v1/profile/{did}` | anyone, no token | What the log already makes public: `did`, `state` (the folded key state: `manage`, `next`, active `devices`, `revoked`, `aliases`), `events`, `recovery` and `namespaces` (names in verified domains that the domain and the root both vouch for, §7.8.4). Also `org`: `{name, source, approved, page}` when the hub names the identity as an org (§8.6.2), else null. `404` for a DID the hub has no log for. |
 | `GET /v1/whoami` | the owner, with a hub access token (`aud` = issuer, no actor, §2.3) | The same, plus what only the hub holds: `token` (the claims that asked), `sessions` and, in `recovery`, `totp` and `cosigner`. `Cache-Control: no-store`. |
 
 * `events` are oldest first. Each has `seq`, `ts`, `kind`, `digest`, `signers` (the signer
@@ -1370,7 +1377,8 @@ These are the API's views, as JSON. The browser's account page is `GET /whoami` 
   locked_until}` and `recovery.cosigner` is the co-signer's signer id, or `null` when
   none was ever asked for. Looking creates neither.
 * The rule for what is public: anything derived from the KEL is public already, and
-  nothing else is. No TOTP seed, cookie, code or refresh token is in either view.
+  nothing else is, but for `org`: the hub's own word that it names the identity as an org,
+  which its public page at `/orgs/{name}` says anyway. No TOTP seed, cookie, code or refresh token is in either view.
 
 **The hub cannot list recovery ("paper") keys.** `next` is a hash until a rotation uses
 it, so the log and the hub know only the policies that were already spent. The machine

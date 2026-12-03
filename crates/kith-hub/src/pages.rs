@@ -16,6 +16,7 @@ const WHOAMI: &str = include_str!("pages/whoami.html");
 const JOIN: &str = include_str!("pages/join.html");
 const HANDOFF: &str = include_str!("pages/handoff.html");
 const ORGS: &str = include_str!("pages/orgs.html");
+const ORG_QUEUE: &str = include_str!("pages/orgqueue.html");
 static BRAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The name pages show to people. Letters, digits and spaces only, so it can sit in HTML
@@ -112,6 +113,11 @@ pub fn join(data: Value) -> Response {
 /// `/orgs`, an org's page and a draft's (spec §8.6.1).
 pub fn orgs(data: Value) -> Response {
     render(StatusCode::OK, ORGS, &data)
+}
+
+/// `/admin/orgs`: the admin role's queue of org requests (spec §8.6.2).
+pub fn org_queue(data: Value) -> Response {
+    render(StatusCode::OK, ORG_QUEUE, &data)
 }
 
 pub fn handoff(data: Value) -> Response {

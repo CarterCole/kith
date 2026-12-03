@@ -4,6 +4,31 @@ Kith is a draft. The format will change until v1, so entries record what changed
 behaviour, not a promise about compatibility. Versions follow the workspace version in
 `Cargo.toml`.
 
+## Unreleased
+
+### Added
+
+- **Registering an org** (spec §8.6.2). An identity asks its hub to name it as an org:
+  `kith org register --name acme`, run in the org's home, files `POST /v1/org-requests`
+  under the org's own sign-in, which proves control. The hub's admin role works a queue:
+  `GET /v1/admin/org-requests` lists each request with what the hub knows about the
+  identity (devices, manage policy, proved domains, contacts, work, policy root) and
+  advisory checks (`kel`, `name`, `domain`, `manage`, `policy`), and `…/approve` or
+  `…/reject {reason}` decides it. `kith org queue`, `authorize` and `reject` do the same
+  from a terminal, and `/admin/orgs` is the page, which works from the hub session of an
+  identity in the admin role at AAL 2 or more; a change made that way must carry the
+  hub's own `Origin`.
+- An approved org gets what an `--org NAME=DID` one has: `/orgs/{name}`, `/v1/orgs` and
+  drafts. `GET /v1/admin/orgs` lists named orgs; `DELETE /v1/admin/orgs/{name}` takes a
+  registered name back (a configured one is `409`).
+- `GET /v1/profile/{did}` has `org`: `{name, source, approved, page}` when the hub names
+  the identity as an org, configured or registered. Other services read it to tell an
+  org the hub vouches for from any other identity.
+- An org's own `GET /v1/org-requests` and `GET, DELETE /v1/org-requests/{id}` (`kith org
+  requests`, `kith org withdraw`). Names are 1 to 64 lowercase letters, digits, `-` and
+  `_`; an identity has one pending request and one name; a hub holds at most 100 pending
+  requests, and filing is rate-limited per address.
+
 ## 0.6.0 (2026-12-01)
 
 ### Added

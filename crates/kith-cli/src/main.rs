@@ -2381,7 +2381,7 @@ fn main() -> Result<()> {
         Cmd::Agent(cmd) => agent::certify(&home, &cmd)?,
         Cmd::Hub(_) | Cmd::Bundle(_) => unreachable!(),
         Cmd::Policy(cmd) => org::policy(&mut home, cmd)?,
-        Cmd::Org(org::OrgCmd::Approve { link, yes }) => org::approve(&mut home, &link, yes)?,
+        Cmd::Org(cmd) => org::org(&mut home, cmd)?,
         Cmd::Revoke(cmd) => org::revoke(&mut home, cmd)?,
         Cmd::Anchor(cmd) => org::anchor(&home, cmd)?,
         Cmd::Revocations {

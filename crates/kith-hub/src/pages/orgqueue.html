@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Org requests · {{BRAND}}</title>
+<style nonce="{{NONCE}}">{{STYLE}}
+main { max-width: 760px; }
+h2 { font-size: 17px; margin: 22px 0 8px; }
+h3 { font-size: 15px; margin: 0; }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0 0 10px; }
+.card .head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tag { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; }
+.tabs button { width: auto; padding: 4px 12px; font-size: 13px; font-weight: 500; }
+.tabs button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.checks { list-style: none; padding: 0; margin: 8px 0; font-size: 13px; }
+.checks li { padding: 2px 0; }
+.checks .pass { color: var(--ok); }
+.checks .warn { color: var(--danger); }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 13px; margin: 8px 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; word-break: break-all; }
+.note { font-size: 14px; white-space: pre-wrap; margin: 6px 0; color: var(--ink); }
+.row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.row input { flex: 1; min-width: 160px; }
+.row button { width: auto; padding: 6px 12px; font-size: 13px; font-weight: 500; }
+.muted { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">{{BRAND}}</div>
+  <h1>Org requests</h1>
+  <p class="meta">Identities that asked this hub to name them as an organization. An approved org gets a page, drafts and a verified name in its public profile.</p>
+  <div id="signed-out" class="hidden">
+    <p>Sign in on your account page with your passkey, then come back here. The queue is for the hub's admin role, at assurance level 2 or more.</p>
+    <a class="primary" href="/whoami">Sign in</a>
+  </div>
+  <div id="queue" class="hidden">
+    <div class="tabs" id="tabs"></div>
+    <div id="requests"></div>
+    <h2>Named orgs</h2>
+    <div id="orgs"></div>
+  </div>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+</main>
+<script id="kith-data" type="application/json">{{DATA}}</script>
+<script nonce="{{NONCE}}">
+{{COMMON_JS}}
+// Everything shown comes from the API and goes into the page as text, never as HTML.
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k !== null && k !== undefined) e.append(k);
+  return e;
+}
+const when = (ts) => ts ? new Date(ts * 1000).toLocaleString() : "";
+async function api(method, url, body) {
+  const r = await fetch(url, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  return { ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) };
+}
+function refused(r) {
+  if (r.status === 401) { $("signed-out").classList.remove("hidden"); $("queue").classList.add("hidden"); return true; }
+  if (!r.ok) { status(r.body.error_description || "That didn't work (" + r.status + ").", "error"); return true; }
+  return false;
+}
+
+let state = "pending";
+const STATES = ["pending", "approved", "rejected", "removed", "all"];
+
+function tabs() {
+  const t = $("tabs");
+  t.replaceChildren();
+  for (const s of STATES) {
+    t.append(el("button", { class: "secondary", "aria-pressed": String(s === state), onclick: () => { state = s; load(); } }, s[0].toUpperCase() + s.slice(1)));
+  }
+}
+
+function facts(r) {
+  const dl = el("dl", { class: "facts" });
+  const add = (k, v) => { if (v !== "" && v !== null && v !== undefined) dl.append(el("dt", {}, k), el("dd", {}, String(v))); };
+  add("DID", r.did);
+  add("Asked", when(r.created));
+  const id = r.identity;
+  if (id) {
+    add("Created", when(id.created));
+    add("Devices", id.devices.map((d) => d.name + " (" + d.kind + ", AAL " + d.aal + ")").join(", "));
+    add("Manage keys", id.manage.signers + " key" + (id.manage.signers === 1 ? "" : "s") + ", " + id.manage.min_signers + " must sign");
+  }
+  add("Domains", r.domains.join(", ") || "none proved");
+  add("Contacts", r.contacts.map((c) => c.address).join(", "));
+  add("Work", r.work + " bits");
+  add("Policy", r.policy ? "root at event " + r.policy.seq : "none yet");
+  if (r.decided_at) add(r.state === "approved" ? "Approved" : "Decided", when(r.decided_at) + " by " + r.decided_by);
+  if (r.reason) add("Reason", r.reason);
+  if (r.removed_at) add("Removed", when(r.removed_at) + " by " + r.removed_by);
+  return dl;
+}
+
+function card(r) {
+  const head = el("div", { class: "head" }, el("h3", {}, r.name), el("span", { class: "tag" }, r.state));
+  const c = el("div", { class: "card" }, head);
+  if (r.note) c.append(el("p", { class: "note" }, r.note));
+  const checks = el("ul", { class: "checks" });
+  for (const k of r.checks) {
+    checks.append(el("li", {}, el("span", { class: k.ok ? "pass" : "warn" }, k.ok ? "✓ " : "! "), k.check + ": " + k.detail));
+  }
+  c.append(checks, facts(r));
+  if (r.state === "approved" && r.url) c.append(el("p", { class: "muted" }, el("a", { href: r.url }, r.url)));
+  if (r.state === "pending") {
+    const reason = el("input", { type: "text", placeholder: "Reason, if you reject it (the org reads it)", maxlength: "500" });
+    const approve = el("button", { class: "primary", onclick: async () => {
+      const x = await api("POST", "/v1/admin/org-requests/" + encodeURIComponent(r.id) + "/approve", {});
+      if (refused(x)) return;
+      status("Approved " + r.name + ".", "ok");
+      load();
+    } }, "Approve");
+    const reject = el("button", { class: "secondary", onclick: async () => {
+      const x = await api("POST", "/v1/admin/org-requests/" + encodeURIComponent(r.id) + "/reject", { reason: reason.value });
+      if (refused(x)) return;
+      status("Rejected " + r.name + ".", "ok");
+      load();
+    } }, "Reject");
+    c.append(el("div", { class: "row" }, reason, reject, approve));
+  }
+  return c;
+}
+
+async function loadOrgs() {
+  const r = await api("GET", "/v1/admin/orgs");
+  if (refused(r)) return;
+  const box = $("orgs");
+  box.replaceChildren();
+  if (!r.body.orgs.length) box.append(el("p", { class: "muted" }, "No orgs are named on this hub."));
+  for (const o of r.body.orgs) {
+    const head = el("div", { class: "head" }, el("h3", {}, el("a", { href: o.page }, o.name)), el("span", { class: "tag" }, o.source));
+    const c = el("div", { class: "card" }, head, el("code", {}, o.did));
+    if (o.approved) c.append(el("p", { class: "muted" }, "Approved " + when(o.approved)));
+    if (o.source === "registered") {
+      c.append(el("div", { class: "row" }, el("button", { class: "secondary", onclick: async () => {
+        if (!confirm("Take the name " + o.name + " back? Its page goes, and its profile stops saying it is a verified org.")) return;
+        const x = await api("DELETE", "/v1/admin/orgs/" + encodeURIComponent(o.name));
+        if (refused(x)) return;
+        status("Removed " + o.name + ".", "ok");
+        load();
+      } }, "Remove")));
+    } else {
+      c.append(el("p", { class: "muted" }, "Named in the hub's configuration (--org)."));
+    }
+    box.append(c);
+  }
+}
+
+async function load() {
+  tabs();
+  const r = await api("GET", "/v1/admin/org-requests?state=" + encodeURIComponent(state));
+  if (refused(r)) return;
+  $("queue").classList.remove("hidden");
+  const box = $("requests");
+  box.replaceChildren();
+  if (!r.body.requests.length) box.append(el("p", { class: "muted" }, state === "pending" ? "Nothing is waiting for a decision." : "None."));
+  for (const req of r.body.requests) box.append(card(req));
+  await loadOrgs();
+}
+load();
+</script>
+</body>
+</html>

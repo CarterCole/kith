@@ -28,6 +28,90 @@ pub enum OrgCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Ask this identity's hub to name it as an org (spec §8.6.2). Run it in the org's
+    /// home (`--home`): the request is filed signed in as the org, which proves the hub is
+    /// talking to it. Someone in the hub's admin role approves or rejects it.
+    Register {
+        /// The name to ask for: lowercase letters, digits, - and _ (it becomes /orgs/NAME).
+        #[arg(long)]
+        name: String,
+        /// For whoever decides: who the org is, and how to check.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// This identity's org requests, and where each stands.
+    Requests,
+    /// Withdraw a pending org request.
+    Withdraw { id: String },
+    /// The hub's queue of org requests, with what the hub knows about each identity and
+    /// its checks. For the hub's admin role (or the admin token); the page is /admin/orgs.
+    Queue {
+        /// pending, approved, rejected, removed or all.
+        #[arg(long, default_value = "pending")]
+        state: String,
+        /// Use the hub's admin token instead of this identity's sign-in.
+        #[arg(long, env = "KITH_ADMIN_TOKEN", hide_env_values = true)]
+        admin_token: Option<String>,
+    },
+    /// Approve an org request: the hub names the org.
+    Authorize {
+        id: String,
+        #[arg(long, env = "KITH_ADMIN_TOKEN", hide_env_values = true)]
+        admin_token: Option<String>,
+    },
+    /// Reject an org request. The org reads the reason.
+    Reject {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long, env = "KITH_ADMIN_TOKEN", hide_env_values = true)]
+        admin_token: Option<String>,
+    },
+}
+
+/// `kith org …`.
+pub fn org(home: &mut Home, cmd: OrgCmd) -> Result<()> {
+    let hub = home.hub()?;
+    // The operator's commands take the admin token, or this identity's sign-in.
+    let operator = |home: &mut Home, token: Option<String>| -> Result<String> {
+        match token.filter(|t| !t.is_empty()) {
+            Some(t) => Ok(format!("Bearer {t}")),
+            None => bearer(home),
+        }
+    };
+    match cmd {
+        OrgCmd::Approve { link, yes } => approve(home, &link, yes)?,
+        OrgCmd::Register { name, note } => {
+            let auth = bearer(home)?;
+            let r = check(http().post(format!("{hub}/v1/org-requests")).header("authorization", auth).json(&json!({"name": name, "note": note})).send()?)?;
+            print(&r);
+            eprintln!("asked {hub} to name this identity the org {name}; someone in its admin role decides (`kith org requests` shows where it stands)");
+        }
+        OrgCmd::Requests => {
+            let auth = bearer(home)?;
+            print(&check(http().get(format!("{hub}/v1/org-requests")).header("authorization", auth).send()?)?);
+        }
+        OrgCmd::Withdraw { id } => {
+            let auth = bearer(home)?;
+            check(http().delete(format!("{hub}/v1/org-requests/{id}")).header("authorization", auth).send()?)?;
+            eprintln!("withdrew {id}");
+        }
+        OrgCmd::Queue { state, admin_token } => {
+            let auth = operator(home, admin_token)?;
+            print(&check(http().get(format!("{hub}/v1/admin/org-requests")).query(&[("state", state)]).header("authorization", auth).send()?)?);
+        }
+        OrgCmd::Authorize { id, admin_token } => {
+            let auth = operator(home, admin_token)?;
+            let r = check(http().post(format!("{hub}/v1/admin/org-requests/{id}/approve")).header("authorization", auth).json(&json!({})).send()?)?;
+            print(&r);
+        }
+        OrgCmd::Reject { id, reason, admin_token } => {
+            let auth = operator(home, admin_token)?;
+            let r = check(http().post(format!("{hub}/v1/admin/org-requests/{id}/reject")).header("authorization", auth).json(&json!({"reason": reason})).send()?)?;
+            print(&r);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]

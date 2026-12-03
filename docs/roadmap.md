@@ -107,6 +107,13 @@
     the org's manage keys. Checked by `tests/orgs.rs` and `scripts/cli-flows.sh`, and the
     page in a browser against a local hub, with a token standing in for the passkey
     sign-in.
+  - Registering an org ([spec §8.6.2](../spec/08-policy-dag.md)): an identity runs
+    `kith org register --name NAME` in its home and the hub files the request under the
+    org's own sign-in. The hub's admin role works a queue (`/admin/orgs`, or `kith org
+    queue`, `authorize` and `reject`) that shows the identity's devices, manage policy,
+    proved domains, contacts, work and policy root, with advisory checks. An approved org
+    gets a page and drafts like an `--org` one, and `org` in its public profile. Checked by
+    `tests/org_requests.rs`, a session test in `tests/oidc.rs` and `scripts/cli-flows.sh`.
   - OpenTimestamps: parse and write `.ots` byte-exactly, Bitcoin header verification,
     calendar stamp and upgrade.
 - **OpenID Connect provider** ([spec §7](../spec/07-oidc.md)).
@@ -342,8 +349,12 @@
   and policy text, but not rules, `assume` settings or the directory (they are kept as they are).
   Signing in happens on `/whoami`, which doesn't send you back. A draft's link is all
   `kith org approve` needs, so the page shows that command; it can't sign in the
-  browser, because the manage keys are not passkeys. Org names are set by the hub's
-  operator, not claimed by the org.
+  browser, because the manage keys are not passkeys.
+- **Registering an org.** The checks are advice: a hub can't yet require a proved domain
+  or a manage quorum before a request is filed. The org isn't told when its request is
+  decided; it polls `kith org requests`. An org can't be renamed, and a hub's org names
+  aren't signed attestations a service can check offline: services read the profile's
+  `org` over TLS from the hub they trust.
 - **Audiences.** The hub mints tokens for any `audience`. It needs a registry of
   resource servers and per-audience claim release (privacy, and smaller tokens).
 - **Signers still to do:**
@@ -624,3 +635,4 @@ repeated here.
 | 8 | Delegated administration ([spec §10](../spec/10-delegated-administration.md)): grants, delegated roots, the fail-closed builder rules, `test-vectors/delegation.json` in all three implementations; then the admin write API on top. The `org`/`pol` token claims and `kith policy why` are done (§10.8) | "Who may assign a role", answered by a signed chain instead of by whoever can edit the hub |
 | 9 | Public profiles, as Keybase has: a page per identity (`/u/…`) with its log, devices, proofs (aliases, domains, published contacts) and orgs. The data view (`/v1/profile`, `/v1/whoami`) is done (§7.14), and so are names in a verified domain with WebFinger (§7.8.4); the page, hub-local handles and the other proofs and teams in the view remain | One link that shows who a key is and what vouches for it |
 | ~~10~~ | ~~Ephemeral agent instances: a parent agent device certifies short-lived child keys, with a signed label~~ | Done ([spec §3.2.1](../spec/03-tokens-and-delegation.md)); revoking one instance, limits and certifying from JS and Python remain (Known gaps) |
+| ~~11~~ | ~~Registering an org: an identity asks, the hub's admin role approves or rejects it from a queue~~ | Done ([spec §8.6.2](../spec/08-policy-dag.md)); notifications, filing requirements, renames and signed org attestations remain (Known gaps) |
