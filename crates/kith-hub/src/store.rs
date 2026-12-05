@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS provider_links (alias TEXT PRIMARY KEY, did TEXT NOT 
 CREATE TABLE IF NOT EXISTS work (did TEXT PRIMARY KEY, bits INTEGER NOT NULL, nonce INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS org_drafts (id TEXT PRIMARY KEY, org TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS org_drafts_org ON org_drafts (org);
+CREATE TABLE IF NOT EXISTS org_requests (id TEXT PRIMARY KEY, did TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS org_requests_state ON org_requests (state, created);
+CREATE INDEX IF NOT EXISTS org_requests_did ON org_requests (did);
+CREATE TABLE IF NOT EXISTS org_names (name TEXT PRIMARY KEY, did TEXT NOT NULL UNIQUE, approved INTEGER NOT NULL, data TEXT NOT NULL);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '1');
 ";
 
@@ -85,6 +89,25 @@ pub(crate) fn hash(secret: &str) -> String {
 
 fn key(secret: &str) -> String {
     hash(secret)
+}
+
+/// Why the store would not file or decide an org request (spec §8.6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OrgRequestRefusal {
+    /// The identity is an org on this hub already.
+    AlreadyNamed,
+    /// The identity has a pending request.
+    RequestOpen,
+    /// The name is registered, or asked for in a pending request.
+    NameTaken,
+    /// Too many requests are pending.
+    Full,
+    /// The request is no longer pending.
+    Decided,
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> anyhow::Result<&'a str> {
+    v[key].as_str().ok_or_else(|| anyhow::anyhow!("an org request needs {key}"))
 }
 
 fn one<T: DeserializeOwned>(
@@ -583,6 +606,136 @@ impl Store {
 
     pub(crate) fn delete_draft(&self, id: &str) -> anyhow::Result<bool> {
         self.with(|c| Ok(c.execute("DELETE FROM org_drafts WHERE id = ?1", params![id])? > 0))
+    }
+
+    // ------------------------------------------------------------ org registration
+
+    /// File a request to name `req["did"]` as the org `req["name"]` (spec §8.6.2), unless
+    /// the identity has an open request or a name already, the name is taken or asked
+    /// for, or `cap` requests are pending. Decided requests beyond `keep` go, oldest first.
+    pub(crate) fn file_org_request(&self, req: &Value, cap: usize, keep: usize) -> anyhow::Result<Result<(), OrgRequestRefusal>> {
+        let (id, did, name) = (str_of(req, "id")?, str_of(req, "did")?, str_of(req, "name")?);
+        let created = req["created"].as_i64().ok_or_else(|| anyhow::anyhow!("a request needs created"))?;
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let exists = |sql: &str, p: &str| -> anyhow::Result<bool> { Ok(tx.query_row(sql, params![p], |_| Ok(())).optional()?.is_some()) };
+            let refusal = if exists("SELECT 1 FROM org_names WHERE did = ?1", did)? {
+                Some(OrgRequestRefusal::AlreadyNamed)
+            } else if exists("SELECT 1 FROM org_requests WHERE did = ?1 AND state = 'pending'", did)? {
+                Some(OrgRequestRefusal::RequestOpen)
+            } else if exists("SELECT 1 FROM org_names WHERE name = ?1", name)? || exists("SELECT 1 FROM org_requests WHERE name = ?1 AND state = 'pending'", name)? {
+                Some(OrgRequestRefusal::NameTaken)
+            } else if tx.query_row("SELECT COUNT(*) FROM org_requests WHERE state = 'pending'", [], |r| r.get::<_, i64>(0))? >= cap as i64 {
+                Some(OrgRequestRefusal::Full)
+            } else {
+                None
+            };
+            if let Some(r) = refusal {
+                return Ok(Err(r));
+            }
+            tx.execute(
+                "INSERT INTO org_requests (id, did, name, state, created, data) VALUES (?1, ?2, ?3, 'pending', ?4, ?5)",
+                params![id, did, name, created, req.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM org_requests WHERE state != 'pending' AND id NOT IN (SELECT id FROM org_requests WHERE state != 'pending' ORDER BY created DESC, id LIMIT ?1)",
+                params![keep as i64],
+            )?;
+            tx.commit()?;
+            Ok(Ok(()))
+        })
+    }
+
+    pub(crate) fn org_request(&self, id: &str) -> anyhow::Result<Option<Value>> {
+        self.with(|c| one(c, "SELECT data FROM org_requests WHERE id = ?1", params![id]))
+    }
+
+    /// Requests in `state` (all of them for `None`), oldest first.
+    pub(crate) fn org_requests(&self, state: Option<&str>) -> anyhow::Result<Vec<Value>> {
+        self.with(|c| {
+            let mut q = c.prepare("SELECT data FROM org_requests WHERE ?1 IS NULL OR state = ?1 ORDER BY created, id")?;
+            let rows = q.query_map(params![state], |r| r.get::<_, String>(0))?;
+            rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        })
+    }
+
+    /// One identity's requests, newest first.
+    pub(crate) fn org_requests_of(&self, did: &str) -> anyhow::Result<Vec<Value>> {
+        self.with(|c| {
+            let mut q = c.prepare("SELECT data FROM org_requests WHERE did = ?1 ORDER BY created DESC, id")?;
+            let rows = q.query_map(params![did], |r| r.get::<_, String>(0))?;
+            rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        })
+    }
+
+    /// Withdraw a pending request of `did`. `false`: none such.
+    pub(crate) fn withdraw_org_request(&self, id: &str, did: &str) -> anyhow::Result<bool> {
+        self.with(|c| Ok(c.execute("DELETE FROM org_requests WHERE id = ?1 AND did = ?2 AND state = 'pending'", params![id, did])? > 0))
+    }
+
+    /// Decide a pending request: `decided` is the request as it should now read. When it
+    /// is approved, its name is registered in the same transaction, unless the name or the
+    /// identity has been named since.
+    pub(crate) fn decide_org_request(&self, decided: &Value) -> anyhow::Result<Result<(), OrgRequestRefusal>> {
+        let (id, did, name, state) = (str_of(decided, "id")?, str_of(decided, "did")?, str_of(decided, "name")?, str_of(decided, "state")?);
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let pending = tx
+                .query_row("SELECT 1 FROM org_requests WHERE id = ?1 AND state = 'pending'", params![id], |_| Ok(()))
+                .optional()?
+                .is_some();
+            if !pending {
+                return Ok(Err(OrgRequestRefusal::Decided));
+            }
+            if state == "approved" {
+                let named = tx
+                    .query_row("SELECT 1 FROM org_names WHERE name = ?1 OR did = ?2", params![name, did], |_| Ok(()))
+                    .optional()?
+                    .is_some();
+                if named {
+                    return Ok(Err(OrgRequestRefusal::NameTaken));
+                }
+                let approved = decided["decided_at"].as_i64().unwrap_or_default();
+                tx.execute(
+                    "INSERT INTO org_names (name, did, approved, data) VALUES (?1, ?2, ?3, ?4)",
+                    params![name, did, approved, json!({"request": id, "approved_by": decided["decided_by"]}).to_string()],
+                )?;
+            }
+            tx.execute("UPDATE org_requests SET state = ?2, data = ?3 WHERE id = ?1", params![id, state, decided.to_string()])?;
+            tx.commit()?;
+            Ok(Ok(()))
+        })
+    }
+
+    /// Orgs registered through requests: `(name, did, approved)`, by name.
+    pub(crate) fn org_names(&self) -> anyhow::Result<Vec<(String, String, i64)>> {
+        self.with(|c| {
+            let mut q = c.prepare("SELECT name, did, approved FROM org_names ORDER BY name")?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// Take back a registered name. Returns the id of the request that named it.
+    pub(crate) fn remove_org_name(&self, name: &str) -> anyhow::Result<Option<String>> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let Some(data) = one::<Value>(&tx, "SELECT data FROM org_names WHERE name = ?1", params![name])? else {
+                return Ok(None);
+            };
+            tx.execute("DELETE FROM org_names WHERE name = ?1", params![name])?;
+            tx.commit()?;
+            Ok(Some(data["request"].as_str().unwrap_or_default().to_string()))
+        })
+    }
+
+    /// Rewrite a request's record, and its state column from it.
+    pub(crate) fn set_org_request(&self, req: &Value) -> anyhow::Result<()> {
+        let (id, state) = (str_of(req, "id")?, str_of(req, "state")?);
+        self.with(|c| {
+            c.execute("UPDATE org_requests SET state = ?2, data = ?3 WHERE id = ?1", params![id, state, req.to_string()])?;
+            Ok(())
+        })
     }
 
     /// The hub-held co-signer key for `did`, created on first use.

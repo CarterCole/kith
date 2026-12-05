@@ -95,6 +95,7 @@ pub async fn profile(State(h): State<Arc<Hub>>, Path(who): Path<String>) -> ApiR
     let (st, events) = load(&h, &did)?;
     let mut v = view(&st, &events);
     v["namespaces"] = json!(namespace::names_of(&h, &st, false)?);
+    v["org"] = crate::orgreq::profile_entry(&h, &did)?;
     Ok(Json(v))
 }
 

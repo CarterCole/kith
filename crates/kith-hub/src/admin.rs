@@ -19,6 +19,9 @@
 //! | `DELETE /v1/admin/clients/{id}`                | delete a registered client (configured ones live in the clients file)|
 //! | `GET /v1/admin/grants/{did}`                   | what an identity agreed to share, per client                         |
 //! | `DELETE /v1/admin/grants/{did}/{client_id}`    | withdraw that consent; the client's refresh tokens for them die      |
+//!
+//! The queue of org requests (`/v1/admin/org-requests`, `/v1/admin/orgs`) is in
+//! [`orgreq`](crate::orgreq); it also takes an admin-role hub session, for its page.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -42,7 +45,7 @@ use crate::{ApiError, ApiResult, Hub};
 pub const ADMIN_MIN_AAL: u8 = 2;
 
 /// Who is calling: `admin-token`, or the DID behind a hub token in the admin role.
-fn authorize(h: &Hub, headers: &HeaderMap) -> ApiResult<String> {
+pub(crate) fn authorize(h: &Hub, headers: &HeaderMap) -> ApiResult<String> {
     let auth = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

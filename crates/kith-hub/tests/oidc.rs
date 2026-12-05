@@ -2952,3 +2952,38 @@ async fn browser_apps_may_call_the_token_endpoint_from_their_redirect_origin() {
         assert_eq!(allow_origin(&p), None, "{path}");
     }
 }
+
+/// The org queue page (spec §8.6.2) uses the hub session, not a token. The session must
+/// be in the admin role at AAL 2 or more, and a change must come from the hub's own
+/// origin, so another site, even one on the same registrable domain, can't approve.
+#[tokio::test]
+async fn the_admin_role_works_the_org_queue_from_a_hub_session() {
+    let w = world_with(|cfg| cfg.admin_role = Some("admin".into()));
+    let (_, challenge) = pkce();
+    let page = get(&w.app, &authorize_url("app", APP_CB, &challenge, ""), None).await;
+    let cookie = login_with_passkey(&w, &page, &w.passkey).await.cookie().unwrap();
+
+    assert_eq!(get(&w.app, "/v1/admin/org-requests", None).await.status, StatusCode::UNAUTHORIZED);
+    let r = get(&w.app, "/v1/admin/org-requests", Some(&cookie)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["requests"], json!([]));
+    assert_eq!(get(&w.app, "/admin/orgs", Some(&cookie)).await.status, StatusCode::OK);
+
+    let approve = |origin: Option<&'static str>| {
+        let app = w.app.clone();
+        let cookie = cookie.clone();
+        async move {
+            let mut headers = vec![(header::COOKIE, cookie.as_str())];
+            if let Some(o) = origin {
+                headers.push((header::ORIGIN, o));
+            }
+            call(&app, "POST", "/v1/admin/org-requests/nope/approve", &headers, None, Some(json!({}))).await
+        }
+    };
+    let r = approve(None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "no Origin: {}", r.text());
+    let r = approve(Some("https://kb.localhost")).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "another origin: {}", r.text());
+    let r = approve(Some(ORIGIN)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "past the checks, to a request that isn't there: {}", r.text());
+}

@@ -217,6 +217,67 @@ controls the hub can write drafts, never policy.
   come from, so building the bundle read back gives the same root. A missing block is an
   error, never a smaller bundle.
 
+### 8.6.2 Registering an org
+
+An operator names orgs with `--org NAME=DID`. An org can also ask: it files a request,
+and someone in the hub's admin role (§7.10) approves or rejects it from a queue. An
+approved org gets what a configured one has: its page and drafts (§8.6.1), and an `org`
+entry in its public profile (§7.14), which other services read to tell an org the hub
+vouches for from any other identity. Approval is a person's decision. The hub gathers
+evidence and runs checks, and decides nothing itself.
+
+| Method, path | Who | Does |
+|--------------|-----|------|
+| `POST /v1/org-requests` `{name, note?}` | the org, with a hub access token (`aud` = issuer, no actor) | Files a request. `201` with `id`, `name`, `did`, `note`, `created` and `state: "pending"`. |
+| `GET /v1/org-requests` | the org | Its requests, newest first: `{requests}`. |
+| `GET /v1/org-requests/{id}` | the org | One of them, with `decided_by`, `decided_at` and `reason` once decided, and `url` (its page) once approved. Another identity's request is `404`. |
+| `DELETE /v1/org-requests/{id}` | the org | Withdraws a pending request: `204`. A decided one stays: `409`. |
+| `GET /v1/admin/org-requests[?state=…]` | the admin role | The queue, oldest first. `state` is `pending` (the default), `approved`, `rejected`, `removed` or `all`. Each request carries its evidence and checks (below). |
+| `POST /v1/admin/org-requests/{id}/approve` | the admin role | Names the org. `decided_by` is the operator's DID, or `admin-token`. |
+| `POST /v1/admin/org-requests/{id}/reject` `{reason?}` | the admin role | Rejects it. The org reads the reason, at most 500 characters. |
+| `GET /v1/admin/orgs` | the admin role | Every named org: `name`, `did`, `source` (`configured` or `registered`), `approved`, `page`. |
+| `DELETE /v1/admin/orgs/{name}` | the admin role | Takes a registered name back: `204`, and its request reads `removed`. A configured name answers `409`: it is in the hub's configuration. |
+| `GET /admin/orgs` | a browser | The queue page. It reads the routes above with the hub session. |
+
+- **Proof of control.** The request is filed with a token whose subject is the org
+  itself, so the org signed in with one of its own devices: `kith org register` run in
+  the org's home (§1.3). Nothing else is needed to prove the hub is talking to the
+  identity it would name.
+- **Names** are 1 to 64 lowercase letters, digits, `-` and `_`, starting with a letter
+  or digit. They are the `--org` rules without uppercase, so two names can't differ by
+  case alone. A name is free when no configured org has it (ignoring case), no registered
+  org has it, and no pending request asks for it. A rejected or withdrawn request frees
+  its name.
+- **Limits.** An identity has at most one pending request, and one name: an org asks
+  for a second name only after its first is taken back. A hub keeps at most 100 pending
+  requests in all (`503 queue_full` beyond that), and the last 500 decided ones. Filing
+  is rate-limited per client address, as dynamic client registration is.
+- **Evidence.** Each queued request carries what the hub knows about the identity:
+  `identity` (`created`, `updated`, `devices`, `aliases`, and `manage` with its `policy`,
+  its number of `signers` and `min_signers`, the fewest that can sign), `policy` (`root`,
+  `seq`, `ts` of its policy root, or null), `domains` it proved (§7.8.3), its other
+  verified `contacts` (§7.8.2) and its `work` (§7.12).
+- **Checks** are a list of `{check, ok, detail}`, all of them advisory:
+  - `kel`: the hub holds the identity's log and it verifies;
+  - `name`: the name is free, or is already this org's;
+  - `domain`: the identity proved at least one domain;
+  - `manage`: at least two keys must sign for it, so one lost or stolen key can't act
+    as the org;
+  - `policy`: it has a policy root, so its page will have members.
+- **The queue page and the session.** The admin routes above take what the rest of the
+  admin API takes, and also the hub session of an identity in the admin role at AAL 2
+  or more, so the page needs no token. A change made with the session (approve, reject,
+  remove) must carry the hub's own `Origin`, or it is `403`. The session cookie is
+  `SameSite=Lax`, which still lets another host under the same registrable domain send
+  it; that host's pages send their own origin.
+- **The profile.** `GET /v1/profile/{did}` has `org`: `{name, source, approved, page}`
+  when the hub names the identity as an org, configured or registered, and null
+  otherwise. It is the hub's word, not something the key log says.
+- **Not yet implemented:** telling the org by email or webhook when its request is
+  decided; requiring a proved domain or a quorum before a request can be filed, as a
+  hub setting; renaming an org; signed attestations of a hub's org names that a service
+  can check offline, as domain attestations are (§7.8.3).
+
 ## 8.7 Revocation chain
 
 ```json

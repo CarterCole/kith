@@ -49,7 +49,7 @@ the only way to read the spec.
 | 5 | [Aliases](05-aliases.md) | public and private aliases, proving the link on demand, resolving a public alias through WebFinger, DNS or did:web back-links, local names for roots |
 | 6 | [Vault](06-vault.md) | crypto-enforced access: skip ratchets, WNFS relationship |
 | 7 | [OpenID Connect](07-oidc.md) | "Sign in with Kith": code + PKCE, passkey login page, SSO, step-up, pairwise subjects, browser passkey enrollment, browser sign-up and joining devices, verified contacts and domains, names in a domain, profile and whoami, upstream providers (Telegram) |
-| 8 | [Policy DAG, revocations, freshness](08-policy-dag.md) | bundles as content-addressed blocks, provable slices, org policy roots, signed revocation chains, beacon heartbeats (drand, NIST 2.0), degraded mode, OpenTimestamps anchoring |
+| 8 | [Policy DAG, revocations, freshness](08-policy-dag.md) | bundles as content-addressed blocks, provable slices, org policy roots, org pages and drafts, registering an org through an operator's queue, signed revocation chains, beacon heartbeats (drand, NIST 2.0), degraded mode, OpenTimestamps anchoring |
 | 9 | [Schemas & namespaces](09-schemas.md) | **draft, not implemented:** a Cedar schema per audience, audience namespaces, publish-time validation of policies, schema blocks in the DAG |
 | 10 | [Delegated administration](10-delegated-administration.md) | **draft.** Provenance claims (`org`, `pol`) and `kith policy why` are implemented. Not yet: grants that let another identity manage some sets, signed delegated roots, chain validity, fail-closed builder rules |
 | — | [Test vectors](test-vectors/) | conformance vectors every implementation must pass |

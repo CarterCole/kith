@@ -1,6 +1,7 @@
 //! Org pages and policy drafts (spec §8.6.1).
 //!
-//! An org named on the hub (`--org cartertech=did:kith:…`) gets a page at
+//! An org named on the hub (`--org cartertech=did:kith:…`, or registered through an
+//! approved request, see [`orgreq`](crate::orgreq)) gets a page at
 //! `/orgs/{name}`. Its members see the org's log as the hub holds it (devices, manage
 //! policy, aliases) and its current policy: every group, role, policy and directory
 //! entry, read back from the signed root. Who is a member comes from that same root.
@@ -73,7 +74,7 @@ fn forbidden(msg: impl ToString) -> ApiError {
 }
 
 fn org_did(h: &Hub, name: &str) -> ApiResult<String> {
-    h.cfg.orgs.get(name).cloned().ok_or_else(|| not_found(format!("no org called {name} on this hub")))
+    h.org_named(name)?.ok_or_else(|| not_found(format!("no org called {name} on this hub")))
 }
 
 /// The viewer's groups and roles in `org`. `None`: not a member, or revoked there.
@@ -167,10 +168,10 @@ fn org_view(h: &Hub, name: &str, org: &str, st: &KeyState, v: &Viewer, m: &Membe
 pub async fn list(State(h): State<Arc<Hub>>, headers: HeaderMap) -> ApiResult<Response> {
     let v = viewer(&h, &headers)?;
     let mut orgs = vec![];
-    for (name, did) in &h.cfg.orgs {
+    for o in h.named_orgs()? {
         // An org with no policy yet has no members.
-        if h.policy_head(did).is_ok() && memberships(&h, did, &v)?.is_some() {
-            orgs.push(json!({"name": name, "did": did}));
+        if h.policy_head(&o.did).is_ok() && memberships(&h, &o.did, &v)?.is_some() {
+            orgs.push(json!({"name": o.name, "did": o.did}));
         }
     }
     Ok(no_store(json!({"orgs": orgs})))
@@ -258,14 +259,14 @@ pub async fn page_list() -> Response {
 }
 
 pub async fn page(State(h): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
-    match h.cfg.orgs.get(&name) {
+    match h.org_named(&name).ok().flatten() {
         Some(did) => pages::orgs(json!({"view": "org", "name": name, "did": did})),
         None => pages::message(StatusCode::NOT_FOUND, "No such org", "This hub has no org by that name."),
     }
 }
 
 pub async fn page_draft(State(h): State<Arc<Hub>>, Path((name, id)): Path<(String, String)>) -> Response {
-    match h.cfg.orgs.get(&name) {
+    match h.org_named(&name).ok().flatten() {
         Some(did) => pages::orgs(json!({"view": "draft", "name": name, "did": did, "draft": id, "issuer": h.cfg.issuer})),
         None => pages::message(StatusCode::NOT_FOUND, "No such org", "This hub has no org by that name."),
     }

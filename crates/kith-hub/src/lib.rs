@@ -40,7 +40,8 @@
 //! | `POST /v1/handoff`, `GET /handoff/{id}`   | sign in by scanning a QR code with a phone that holds the passkey (see [`handoff`]) |
 //! | `/v1/blocks`, `/v1/policy`, `/v1/revocations` | policy DAGs and revocations (see [`org`])   |
 //! | `GET /orgs/{name}`, `/v1/orgs/…`          | an org's page for its members, and policy drafts its manage keys sign with `kith org approve` (see [`orgpage`]) |
-//! | `/v1/admin/…`                             | identities, sessions, consent, clients, TOTP resets and the bundle in force, for the operator (see [`admin`]) |
+//! | `POST, GET /v1/org-requests`, `GET, DELETE /v1/org-requests/{id}`, `GET /admin/orgs` | an identity asks to be named as an org; the admin role's queue page (see [`orgreq`]) |
+//! | `/v1/admin/…`                             | identities, sessions, consent, clients, TOTP resets, the bundle in force and the org queue, for the operator (see [`admin`], [`orgreq`]) |
 //!
 //! Browser apps may call discovery, JWKS, `/oauth/token` and `/oauth/userinfo` from
 //! another origin (see [`cors`]).
@@ -64,6 +65,7 @@ pub mod namespace;
 pub mod oidc;
 pub mod org;
 pub mod orgpage;
+pub mod orgreq;
 pub mod pages;
 pub mod profile;
 pub mod qr;
@@ -1687,6 +1689,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/orgs/{name}", get(orgpage::get))
         .route("/v1/orgs/{name}/drafts", post(orgpage::create_draft))
         .route("/v1/orgs/{name}/drafts/{id}", get(orgpage::get_draft).delete(orgpage::delete_draft))
+        .route("/v1/org-requests", get(orgreq::mine).post(orgreq::file))
+        .route("/v1/org-requests/{id}", get(orgreq::get_mine).delete(orgreq::withdraw))
+        .route("/admin/orgs", get(orgreq::page))
         .route("/", get(home))
         .route("/whoami", get(account::page).post(account::login))
         .route("/v1/account/totp", post(account::totp_enroll))
@@ -1727,6 +1732,11 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/admin/clients", get(admin::clients))
         .route("/v1/admin/clients/{id}", delete(admin::delete_client))
         .route("/v1/admin/grants/{did}", get(admin::grants))
+        .route("/v1/admin/org-requests", get(orgreq::queue))
+        .route("/v1/admin/org-requests/{id}/approve", post(orgreq::approve))
+        .route("/v1/admin/org-requests/{id}/reject", post(orgreq::reject))
+        .route("/v1/admin/orgs", get(orgreq::orgs))
+        .route("/v1/admin/orgs/{name}", delete(orgreq::remove))
         .route(
             "/v1/admin/grants/{did}/{client_id}",
             delete(admin::revoke_grant),
