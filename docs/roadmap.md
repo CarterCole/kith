@@ -119,6 +119,13 @@
 - **OpenID Connect provider** ([spec §7](../spec/07-oidc.md)).
   - Code + PKCE, a username-less passkey login page, wallet sign-in, TOTP step-up.
   - SSO cookie, `prompt`, `max_age`, `acr_values`.
+  - Email first ([spec §7.4.1](../spec/07-oidc.md)): the login page asks for an email
+    address or DID, and `POST /oauth/login/identify` finds the account from what is
+    already public (a DID's log, a name both sides agree on, a published contact).
+    `login_hint` fills the box in and keeps SSO from reusing a session of someone else,
+    and WebFinger names the hub as the OpenID issuer of each name (OIDC Discovery §2).
+    Tested in process (`tests/oidc.rs`, `tests/contacts.rs`, `tests/namespace.rs`); the
+    page's email step was checked by hand in Chromium.
   - RS256/EdDSA ID tokens, userinfo, rotating refresh tokens that die with the device,
     pairwise subjects, logout.
   - A consent page with remembered grants, `prompt=consent`.
@@ -372,6 +379,12 @@
     RSA code is a start.
   - Key purposes (`use`, `alg`) on device keys, and `keyAgreement` in the DID document.
     Specified as a draft ([spec §1.3.2](../spec/01-identity.md)), not implemented.
+- **Email-first SSO to an org's identity provider.** The email step finds Kith accounts
+  only. Sending `@acme.com` to Acme's Okta or Entra (a route from a domain the org holds
+  to an upstream provider), providers an org adds at runtime with the operator's
+  approval, and accounts created on a first sign-in through one are the next steps. The
+  passkey prompt after the email step is not narrowed to that account
+  (`allowCredentials`), because the hub keeps no credential ids.
 - **OIDC gaps.** No PAR, no user-facing page to withdraw consent (the admin API
   can), and no open registration. Logout notices are best effort and only sent on
   RP-initiated logout or from the admin API. The consent page is tested in Chrome;

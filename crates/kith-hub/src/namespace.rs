@@ -42,6 +42,8 @@ use crate::{ApiError, ApiResult, Hub};
 pub const MAX_NAMES: i64 = 1000;
 /// WebFinger link relation for a page about the subject (RFC 7033 / OpenID Connect).
 pub const REL_PROFILE: &str = "http://webfinger.net/rel/profile-page";
+/// WebFinger link relation for the OpenID provider of the subject (OIDC Discovery 1.0 §2).
+pub const REL_OIDC_ISSUER: &str = "http://openid.net/specs/connect/1.0/issuer";
 
 /// One name: `local@domain` names `did`, on the word of `set_by`, who held the domain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +166,8 @@ pub async fn webfinger(State(h): State<Arc<Hub>>, Query(q): Query<Vec<(String, S
     let mut links = vec![
         json!({"rel": resolve::REL_ROOT, "href": n.did, "properties": {resolve::PROP_HUB: issuer}}),
         json!({"rel": REL_PROFILE, "type": "application/json", "href": format!("{issuer}/v1/profile/{}", n.did)}),
+        // OpenID Connect Discovery 1.0 §2: where an app sends this name to sign in.
+        json!({"rel": REL_OIDC_ISSUER, "href": issuer}),
     ];
     let rels: Vec<&str> = q.iter().filter(|(k, _)| k == "rel").map(|(_, v)| v.as_str()).collect();
     if !rels.is_empty() {

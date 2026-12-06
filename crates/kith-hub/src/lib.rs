@@ -12,6 +12,7 @@
 //! | `GET  /.well-known/jwks.json`             | token verification keys (EdDSA + RS256)         |
 //! | `GET  /oauth/authorize`                   | OIDC authorization endpoint (code + PKCE)       |
 //! | `POST /oauth/login`                       | login page posts passkey / wallet / TOTP here   |
+//! | `POST /oauth/login/identify`              | login page: the account an email or DID names (email first) |
 //! | `GET, POST /oauth/consent`                | consent page, and its Allow / Deny decision     |
 //! | `POST /oauth/register`                    | dynamic client registration (RFC 7591), if enabled |
 //! | `GET  /oauth/upstream/{id}/start`, `…/callback` | sign in through Telegram or another upstream OIDC provider (see [`upstream`]) |
@@ -1620,6 +1621,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/.well-known/jwks.json", get(jwks))
         .route("/oauth/authorize", get(oidc::authorize))
         .route("/oauth/login", post(oidc::login))
+        .route("/oauth/login/identify", post(oidc::identify))
         .route(
             "/oauth/consent",
             get(oidc::consent_page).post(oidc::consent),

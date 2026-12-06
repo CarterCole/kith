@@ -2987,3 +2987,55 @@ async fn the_admin_role_works_the_org_queue_from_a_hub_session() {
     let r = approve(Some(ORIGIN)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "past the checks, to a request that isn't there: {}", r.text());
 }
+
+/// `login_hint` (OIDC Core 3.1.2.1) says who the app expects. A hub session of someone else
+/// is not reused for it, so a shared browser does not hand the app the wrong account; a
+/// hint that names nobody this hub knows is only a hint, and changes nothing.
+#[tokio::test]
+async fn login_hint_keeps_sso_from_signing_in_someone_else() {
+    let w = world();
+    let (_, challenge) = pkce();
+    let page = get(&w.app, &authorize_url("app", APP_CB, &challenge, ""), None).await;
+    let r = login_with_passkey(&w, &page, &w.passkey).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let cookie = r.cookie().expect("session cookie");
+
+    // Another identity this hub holds a log for.
+    let root = LocalSigner::generate(KeyType::Ed25519);
+    let next = SignerPolicy::single(LocalSigner::generate(KeyType::Ed25519).id);
+    let mut inc = new_inception(SignerPolicy::single(&root.id), &next, vec![]);
+    inc.sign(&root).unwrap();
+    let log = vec![inc];
+    let bob = verify_log(&log, &VerifyOptions::default()).unwrap();
+    w.hub.put_kel(&bob.did, log).unwrap();
+
+    let hinted = |hint: &str, extra: &str| authorize_url("app", APP_CB, &challenge, &format!("&login_hint={}{extra}", enc(hint)));
+
+    // The session's own identity: SSO as before.
+    let r = get(&w.app, &hinted(&w.st.did, ""), Some(&cookie)).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+    assert!(query(&r.location()).contains_key("code"));
+
+    // Someone else: the login page, which knows who is expected.
+    let r = get(&w.app, &hinted(&bob.did, ""), Some(&cookie)).await;
+    assert_eq!(r.status, StatusCode::OK, "the login page, not a code for the wrong account");
+    let d = page_data(&r.text());
+    assert_eq!(d["hint"]["identifier"], bob.did);
+    assert_eq!(d["hint"]["did"], bob.did);
+    assert!(d["step_up"].is_null(), "a session of someone else is not stepped up either");
+    let r = get(&w.app, &hinted(&bob.did, "&prompt=none"), Some(&cookie)).await;
+    assert_eq!(query(&r.location())["error"], "login_required");
+
+    // A hint the hub can't place is only a hint.
+    let r = get(&w.app, &hinted("nobody@example.com", ""), Some(&cookie)).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(query(&r.location()).contains_key("code"));
+    let page = get(&w.app, &hinted("nobody@example.com", ""), None).await;
+    let d = page_data(&page.text());
+    assert_eq!(d["hint"]["identifier"], "nobody@example.com");
+    assert!(d["hint"]["did"].is_null());
+
+    // Too long to be anyone's address: ignored.
+    let page = get(&w.app, &hinted(&"a".repeat(300), ""), None).await;
+    assert!(page_data(&page.text())["hint"].is_null());
+}
