@@ -248,6 +248,43 @@ enum Cmd {
     /// OpenTimestamps: prove a policy root or revocation existed by a Bitcoin block.
     #[command(subcommand)]
     Anchor(org::AnchorCmd),
+    /// Sign a payload with this machine's device key, framed for `--context`
+    /// (`kith_core::signing`). Prints JSON for another program to check. The device
+    /// must be active and hold the `session` capability.
+    Sign {
+        /// What the payload is, e.g. `crawl/record`. A signature in one context
+        /// does not verify in another.
+        #[arg(long)]
+        context: String,
+        /// Read the payload from this file instead of stdin.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// The device to sign as. Defaults to this machine's device, the only one whose
+        /// key this machine holds.
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Encrypt a payload to a device's exchange key (its `xkey` did:key from the KEL),
+    /// bound to `--context` (`kith_core::encryption`). Prints a JSON box.
+    Encrypt {
+        /// The recipient device's X25519 did:key (`did:key:z6LS…`).
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        context: String,
+        /// Read the plaintext from this file instead of stdin.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Open a JSON box made by `kith encrypt` with this machine's device exchange key.
+    /// Writes the plaintext to stdout, or to `--out`.
+    Decrypt {
+        /// Read the box from this file instead of stdin.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Follow an org's revocations and report how fresh this view is.
     Revocations {
         #[arg(long)]
@@ -860,6 +897,16 @@ impl Home {
         }
     }
 
+    /// This machine's device exchange key (X25519), the one its `xkey` names.
+    fn exchange_key(&self) -> Result<ExchangeKey> {
+        let id = self.device_id()?;
+        let raw = self.fetch(&xkey_slot(&id), &self.v["device"]["xkey"])?;
+        let raw: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| anyhow!("this device has no exchange key"))?;
+        Ok(ExchangeKey::from_bytes(raw))
+    }
+
     fn device_id(&self) -> Result<String> {
         self.v["device"]["id"]
             .as_str()
@@ -1440,6 +1487,77 @@ fn cached_token(home: &mut Home, aud: Option<String>) -> Result<String> {
 
 fn bearer(home: &mut Home) -> Result<String> {
     Ok(format!("Bearer {}", cached_token(home, None)?))
+}
+
+/// The bytes of `--file`, or of stdin when there is none.
+fn read_input(file: &Option<PathBuf>) -> Result<Vec<u8>> {
+    match file {
+        Some(p) => std::fs::read(p).with_context(|| format!("reading {}", p.display())),
+        None => {
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)?;
+            Ok(buf)
+        }
+    }
+}
+
+/// `kith encrypt`: seal the payload to the recipient's device exchange key.
+fn encrypt(to: &str, context: &str, file: Option<PathBuf>) -> Result<()> {
+    let plaintext = read_input(&file)?;
+    let boxed = kith_core::encryption::encrypt(to, context, &plaintext)?;
+    print(&serde_json::to_value(&boxed)?);
+    Ok(())
+}
+
+/// `kith decrypt`: open a box with this machine's device exchange key. The box must
+/// have been sealed to that key, in the box's own context, or it fails.
+fn decrypt(home: &Home, file: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
+    let boxed: kith_core::encryption::Encrypted =
+        serde_json::from_slice(&read_input(&file)?).context("input is not an encrypted box")?;
+    let plaintext = kith_core::encryption::decrypt(&home.exchange_key()?, &boxed)?;
+    match out {
+        Some(p) => std::fs::write(&p, plaintext).with_context(|| format!("writing {}", p.display()))?,
+        None => {
+            use std::io::Write;
+            std::io::stdout().write_all(&plaintext)?;
+        }
+    }
+    Ok(())
+}
+
+/// `kith sign`: frame the payload for `context` and sign it with this machine's device
+/// key. The device must be active and hold the `session` capability, so a device only
+/// signs within its caps (spec §1.3.3).
+fn sign(home: &Home, context: &str, file: Option<PathBuf>, device: Option<String>) -> Result<()> {
+    let payload = read_input(&file)?;
+    let (dev_id, key) = home.device()?;
+    if let Some(want) = device {
+        if want != dev_id {
+            bail!("this machine holds the key of device {dev_id}, not {want}");
+        }
+    }
+    let st = home.state()?;
+    let dev = match st.devices.get(&dev_id) {
+        Some(d) if !st.revoked.contains(&dev_id) => d,
+        _ => bail!("device {dev_id} is not active"),
+    };
+    if dev.kind == DeviceKind::Passkey {
+        bail!("a passkey signs through WebAuthn, not `kith sign`");
+    }
+    if !dev.has_cap("session") {
+        bail!("device {dev_id} has no `session` capability, so it cannot sign");
+    }
+    let msg = kith_core::signing::framed(context, &payload)?;
+    let sig = key.sign(&msg)?;
+    print(&json!({
+        "did": home.did()?,
+        "device": dev_id,
+        "key": dev.key,
+        "context": context,
+        "alg": sig.alg,
+        "sig": sig.sig,
+    }));
+    Ok(())
 }
 
 fn print(v: &Value) {
@@ -2493,6 +2611,13 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Org(cmd) => org::org(&mut home, cmd)?,
         Cmd::Revoke(cmd) => org::revoke(&mut home, cmd)?,
         Cmd::Anchor(cmd) => org::anchor(&home, cmd)?,
+        Cmd::Sign {
+            context,
+            file,
+            device,
+        } => sign(&home, &context, file, device)?,
+        Cmd::Encrypt { to, context, file } => encrypt(&to, &context, file)?,
+        Cmd::Decrypt { file, out } => decrypt(&home, file, out)?,
         Cmd::Revocations {
             org,
             fresh_for,
