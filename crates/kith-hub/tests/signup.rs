@@ -121,7 +121,7 @@ impl Browser {
         post(
             &w.app,
             &format!("/v1/signup/{id}/key"),
-            json!({"key": self.passkey.id, "recovery_key": self.recovery.id}),
+            json!({"key": self.passkey.id, "recovery_key": self.recovery.id, "credential_id": "c2lnbnVwLWNyZWQ"}),
         )
         .await
     }
@@ -186,6 +186,8 @@ async fn sign_up_makes_an_identity_the_passkey_controls() {
     assert_eq!(device.rp_id.as_deref(), Some("localhost"));
     // The key log is public; nothing about the person goes into it.
     assert_eq!(device.name, "passkey");
+    // The hub keeps the credential id the browser made, for the email step (spec 7.4.1).
+    assert_eq!(w.hub.passkey_credentials(&did), vec!["c2lnbnVwLWNyZWQ".to_string()]);
 }
 
 #[tokio::test]

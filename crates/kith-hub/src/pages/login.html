@@ -9,9 +9,15 @@
 <main>
   <div class="brand">{{BRAND}}</div>
   <h1>Sign in to <span id="client"></span></h1>
-  <p>Use a passkey on this device or a security key.</p>
+  <p id="intro">Enter your email to continue, or use a passkey on this device or a security key.</p>
+  <form id="identify-form" class="stack" novalidate>
+    <label for="identifier">Email or {{BRAND}} identity</label>
+    <input id="identifier" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256">
+    <button id="identify" class="primary" type="submit">Continue</button>
+  </form>
+  <div id="identify-or" class="or mt">or</div>
   <div class="stack">
-    <button id="passkey" class="primary" type="button">Sign in with a passkey</button>
+    <button id="passkey" class="secondary" type="button">Sign in with a passkey</button>
   </div>
   <div id="phone-box" class="phone hidden">
     <div class="or">or use your phone</div>
@@ -32,7 +38,7 @@
   <details id="more">
     <summary>Other ways to sign in</summary>
     <label for="did">Your {{BRAND}} identity (did:kith:…)</label>
-    <input id="did" autocomplete="username" spellcheck="false">
+    <input id="did" autocomplete="off" spellcheck="false">
     <div class="stack mt">
       <button id="wallet" class="secondary" type="button">Sign with an Ethereum wallet</button>
       <button id="show-otp" class="secondary" type="button">Add a one-time code</button>
@@ -78,7 +84,7 @@ if (D.phone && phoneByDefault) {
 }
 
 function busy(on) {
-  for (const id of ["passkey", "wallet", "continue", "phone"]) $(id).disabled = on;
+  for (const id of ["passkey", "wallet", "continue", "phone", "identify"]) $(id).disabled = on;
   for (const b of $("upstreams").children) b.disabled = on;
 }
 
@@ -97,9 +103,49 @@ for (const u of D.upstreams || []) {
   $("upstreams").append(b);
 }
 
+// Email first (spec 7.4): find the account an address names, then sign in to it. The
+// app may have named it already, with login_hint.
+// The passkeys the hub has seen this account use: the browser then offers only those.
+let allow = [];
+function found(did, credentials) {
+  $("did").value = did;
+  allow = [];
+  for (const id of credentials || []) { try { allow.push({ type: "public-key", id: b64uDecode(id) }); } catch {} }
+  $("identify").className = "secondary";
+  $("passkey").className = "primary";
+  status("Found your account. Continue with your passkey.", "ok");
+  $("passkey").focus();
+}
+$("identify-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const identifier = $("identifier").value.trim();
+  if (!identifier) { status("Enter your email address.", "error"); $("identifier").focus(); return; }
+  busy(true);
+  try {
+    const r = await postJSON("/oauth/login/identify", { request_id: D.request_id, identifier });
+    if (r.ok) found(r.body.did, r.body.credentials);
+    else if (r.status === 404) status("No {{BRAND}} account goes by " + identifier + ". Use a passkey or another way to sign in" + (D.signup ? ", or create an account." : "."), "error");
+    else status(r.body.error_description || "Couldn't look that up. Try again.", "error");
+  } catch {
+    status("Couldn't reach {{BRAND}}. Try again.", "error");
+  } finally {
+    busy(false);
+  }
+};
+if (D.hint) {
+  $("identifier").value = D.hint.identifier;
+  if (D.hint.did) found(D.hint.did, D.hint.credentials);
+}
+// When the page already knows who is signing in, there is nothing to look up.
+function noIdentify() {
+  for (const id of ["identify-form", "identify-or"]) $(id).classList.add("hidden");
+  $("intro").classList.add("hidden");
+}
+
 // Back from a provider, but this app needs more than it can give: add a one-time code
 // if this identity has an authenticator app, otherwise a passkey.
 let federated = D.federated || null;
+if (federated) { noIdentify(); $("passkey").className = "primary"; }
 if (federated && federated.totp) {
   $("otp-box").classList.remove("hidden");
   $("continue").classList.remove("hidden");
@@ -113,6 +159,8 @@ if (federated && federated.totp) {
 // Already signed in, but not strongly enough for this app: add a factor to that sign-in.
 const stepUp = !federated && D.step_up ? D.step_up : null;
 if (stepUp) {
+  noIdentify();
+  $("passkey").className = "primary";
   $("more").classList.add("hidden");
   if (stepUp.totp && D.min_aal < 3) {
     $("otp-box").classList.remove("hidden");
@@ -170,7 +218,7 @@ $("passkey").onclick = async () => {
   busy(true);
   try {
     const cred = await navigator.credentials.get({
-      publicKey: { challenge: await sha256(challenge.message), rpId: D.rp_id, userVerification: "preferred", allowCredentials: [] },
+      publicKey: { challenge: await sha256(challenge.message), rpId: D.rp_id, userVerification: "preferred", allowCredentials: allow },
     });
     const r = cred.response;
     if (!r.userHandle || r.userHandle.byteLength === 0) {
@@ -181,12 +229,19 @@ $("passkey").onclick = async () => {
     const did = new TextDecoder().decode(r.userHandle);
     await submit(did, [{
       type: "webauthn",
+      credential_id: b64u(cred.rawId),
       authenticator_data: b64u(r.authenticatorData),
       client_data_json: b64u(r.clientDataJSON),
       signature: b64u(r.signature),
     }]);
   } catch (e) {
-    status(e.name === "NotAllowedError" ? "Passkey sign-in was cancelled." : "Passkey error: " + e.message, "error");
+    if (allow.length) {
+      // Perhaps the passkey is one the hub hasn't seen yet: next time, offer every passkey.
+      allow = [];
+      status("That didn't work. Try again to choose from all the passkeys on this device.", "error");
+    } else {
+      status(e.name === "NotAllowedError" ? "Passkey sign-in was cancelled." : "Passkey error: " + e.message, "error");
+    }
   } finally {
     busy(false);
   }

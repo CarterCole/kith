@@ -333,6 +333,9 @@ pub(crate) struct AuthRequest {
     /// (spec §7.3.1): its identity and the hash of its cookie value.
     #[serde(default)]
     pub(crate) step_up: Option<(String, String)>,
+    /// `login_hint`: the address or DID the app expects to sign in (spec §7.3).
+    #[serde(default)]
+    pub(crate) login_hint: Option<String>,
 }
 
 /// An authorization code waiting to be redeemed.
@@ -608,6 +611,11 @@ pub async fn authorize(
         .unwrap_or(1)
         .max(client.min_aal.unwrap_or(1));
     let max_age = get("max_age").and_then(|m| m.parse::<i64>().ok());
+    let login_hint = get("login_hint")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= MAX_HINT);
+    // Whom the hint names, when it names someone this hub can place.
+    let hinted = login_hint.as_deref().and_then(|s| find_account(&h, s));
     let req = AuthRequest {
         client_id: client.client_id.clone(),
         redirect_uri: redirect_uri.clone(),
@@ -621,6 +629,7 @@ pub async fn authorize(
         ask_consent: prompts.contains(&"consent"),
         pending: None,
         step_up: None,
+        login_hint,
     };
     // A session that holds but is too weak: the login page adds a factor to it.
     let mut step_up = None;
@@ -630,6 +639,8 @@ pub async fn authorize(
     if !prompts.contains(&"login") {
         let existing = cookie(&headers, SESSION_COOKIE)
             .and_then(|sid| h.store.session(&sid).ok().flatten().map(|s| (s.authn, sid)));
+        // A session of someone other than the hinted account is not this sign-in's.
+        let existing = existing.filter(|(a, _)| hinted.as_ref().is_none_or(|d| *d == a.st.did));
         if let Some((a, sid)) = existing {
             let fresh = max_age.is_none_or(|m| now() - a.auth_time <= m);
             if fresh && session_holds(&h, &a).is_some() && a.aal >= min_aal {
@@ -718,7 +729,58 @@ pub(crate) fn login_page(
         "federated": federated.map(|(f, provider)| json!({"did": f.did, "provider": provider, "token": f.token, "totp": has_totp(h, &f.did)})),
         // Signed in already, but not strongly enough: ask only for what is missing.
         "step_up": ar.step_up.as_ref().filter(|_| federated.is_none()).map(|(did, _)| json!({"did": did, "totp": has_totp(h, did)})),
+        // The app's `login_hint`, and the identity it names if that is public anyway.
+        "hint": ar.login_hint.as_ref().map(|i| {
+            let did = find_account(h, i);
+            let credentials = did.as_deref().map(|d| h.passkey_credentials(d)).unwrap_or_default();
+            json!({"identifier": i, "did": did, "credentials": credentials})
+        }),
     })))
+}
+
+/// The longest `login_hint` or typed identifier the hub looks at.
+const MAX_HINT: usize = 256;
+
+/// The identity that `identifier`, as typed at sign-in, names: a DID this hub serves, a
+/// name in a verified domain that both sides agree on (§7.8.4), or a published email or
+/// phone number (§7.8.2). Only what anyone could look up already, so the login page
+/// tells nobody anything new.
+pub(crate) fn find_account(h: &Hub, identifier: &str) -> Option<String> {
+    let s = identifier.trim();
+    if s.is_empty() || s.len() > MAX_HINT {
+        return None;
+    }
+    if s.starts_with("did:") {
+        return h.get_kel(s).is_some().then(|| s.to_string());
+    }
+    if let Ok(Some(did)) = crate::namespace::root_of(h, s) {
+        return Some(did);
+    }
+    let address = crate::contacts::normalize(s).ok()?;
+    let rec = h.store.contact(&address).ok().flatten()?;
+    (rec.public && now() < h.fresh_until(&rec)).then_some(rec.did)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IdentifyReq {
+    request_id: String,
+    identifier: String,
+}
+
+/// `POST /oauth/login/identify`: the login page's "email first" step. Answers the identity
+/// the typed address names (see [`find_account`]) and the credential ids of its passkeys,
+/// for `allowCredentials`, or `404` when there is none to tell.
+pub async fn identify(State(h): State<Arc<Hub>>, ip: ClientIp, Json(req): Json<IdentifyReq>) -> Response {
+    if let Err(r) = h.rate_limit("identify", &ip, h.cfg.login_limit) {
+        return r;
+    }
+    if h.store.request(&req.request_id).ok().flatten().is_none() {
+        return ApiError::bad("invalid_request", "this sign-in request expired; go back to the app and try again").into_response();
+    }
+    match find_account(&h, &req.identifier) {
+        Some(did) => Json(json!({"credentials": h.passkey_credentials(&did), "did": did})).into_response(),
+        None => ApiError(StatusCode::NOT_FOUND, "not_found".into(), "no account on this hub goes by that address".into(), None).into_response(),
+    }
 }
 
 /// Whether `did` has a confirmed authenticator, so the login page asks for a code only

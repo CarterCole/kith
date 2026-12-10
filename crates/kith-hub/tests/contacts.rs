@@ -512,3 +512,56 @@ async fn contact_endpoints_need_a_hub_token() {
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
     }
 }
+
+/// The login page of an app that sent `login_hint=<email>`, and the request it is for.
+async fn hinted_page(w: &World, hint: &str) -> Value {
+    let url = format!("/oauth/authorize?response_type=code&client_id=app&redirect_uri={}&scope=openid&state=s&nonce=n&code_challenge=abc&code_challenge_method=S256&login_hint={}", enc(APP_CB), enc(hint));
+    let page = call(&w.app, "GET", &url, None, None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+    page_data(&page.text())
+}
+
+/// Email-first sign-in (spec 7.4): a published email finds its identity, from the app's
+/// `login_hint` or from the address typed on the login page. A private one finds nothing,
+/// exactly as the public lookup does.
+#[tokio::test]
+async fn a_published_email_finds_the_account_on_the_login_page() {
+    let w = world();
+    let ada = person(&w.hub);
+    let laptop = bearer(&w, &ada, "laptop").await;
+    verify_contact(&w, &laptop, ADA_MAIL).await;
+
+    let identify = |request_id: Value, identifier: &str| {
+        let app = w.app.clone();
+        let body = json!({"request_id": request_id, "identifier": identifier});
+        async move { call(&app, "POST", "/oauth/login/identify", None, Some(body)).await }
+    };
+
+    // Private: nobody can tell it is hers.
+    let d = hinted_page(&w, "ada@example.com").await;
+    assert_eq!(d["hint"]["identifier"], "ada@example.com");
+    assert!(d["hint"]["did"].is_null(), "a private contact is not public: {d}");
+    let r = identify(d["request_id"].clone(), "ada@example.com").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
+
+    let r = call(&w.app, "PUT", "/v1/contacts/public", Some(&laptop), Some(json!({"address": ADA_MAIL, "public": true}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let d = hinted_page(&w, "Ada@Example.com").await;
+    assert_eq!(d["hint"]["did"], ada.st.did);
+    for typed in ["ada@example.com", "  Ada@EXAMPLE.com ", "mailto:ada@example.com"] {
+        let r = identify(d["request_id"].clone(), typed).await;
+        assert_eq!(r.status, StatusCode::OK, "{typed}: {}", r.text());
+        assert_eq!(r.json()["did"], ada.st.did);
+    }
+    let r = identify(d["request_id"].clone(), "bob@example.com").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.json()["error"], "not_found");
+
+    // Only for a sign-in in progress.
+    let r = identify(json!("no-such-request"), "ada@example.com").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+
+    // Withdrawn: gone again.
+    call(&w.app, "PUT", "/v1/contacts/public", Some(&laptop), Some(json!({"address": ADA_MAIL, "public": false}))).await;
+    assert!(hinted_page(&w, "ada@example.com").await["hint"]["did"].is_null());
+}

@@ -24,6 +24,7 @@ use kith_core::resolve;
 use kith_core::session::{DeviceSigner, SessionKey};
 use kith_core::util::random_id;
 use kith_hub::domains::{DomainProbe, Probe};
+use kith_hub::oidc::{Client, Consent};
 use kith_hub::{Hub, HubConfig, TT_SESSION};
 
 const ISSUER: &str = "http://localhost:7777";
@@ -375,4 +376,83 @@ async fn a_domain_can_only_give_out_so_many_names() {
     let over = give(&w, &a, "example.com", "one-more", &ada.st.did).await;
     assert_eq!(over.status, StatusCode::CONFLICT, "{}", over.text());
     assert_eq!(give(&w, &a, "example.com", "u7", &ada.st.did).await.status, StatusCode::OK, "replacing is not adding");
+}
+
+/// OpenID Connect Discovery 1.0 section 2: an app that has only `ada@example.com` asks
+/// WebFinger for the issuer, then sends her there with `login_hint`.
+#[tokio::test]
+async fn webfinger_names_this_hub_as_the_openid_issuer() {
+    let w = world();
+    let ada = person(&w.hub);
+    let acme = person(&w.hub);
+    let a = bearer(&w, &acme).await;
+    hold(&w, &acme, &a, "example.com").await;
+    give(&w, &a, "example.com", "ada", &ada.st.did).await;
+
+    let r = finger_rel(&w, "acct:ada@example.com", REL_ISSUER).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json(), json!({"subject": ALIAS, "links": [{"rel": REL_ISSUER, "href": ISSUER}]}));
+    // A name the hub does not hold names no issuer.
+    assert_eq!(finger_rel(&w, "acct:bob@example.com", REL_ISSUER).await.status, StatusCode::NOT_FOUND);
+}
+
+const REL_ISSUER: &str = "http://openid.net/specs/connect/1.0/issuer";
+const APP_CB: &str = "http://localhost:3000/cb";
+
+fn with_app(cfg: &mut kith_hub::HubConfig) {
+    cfg.clients = vec![Client { client_id: "app".into(), redirect_uris: vec![APP_CB.into()], name: Some("Demo App".into()), consent: Consent::Implied, ..Default::default() }];
+}
+
+fn page_data(html: &str) -> Value {
+    let start = html.find(r#"<script id="kith-data" type="application/json">"#).unwrap() + 47;
+    let end = start + html[start..].find("</script>").unwrap();
+    serde_json::from_str(&html[start..end]).unwrap()
+}
+
+async fn hinted_page(w: &World, hint: &str) -> Value {
+    let url = format!("/oauth/authorize?response_type=code&client_id=app&redirect_uri={}&scope=openid&state=s&nonce=n&code_challenge=abc&code_challenge_method=S256&login_hint={}", enc(APP_CB), enc(hint));
+    let page = call(&w.app, "GET", &url, None, None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+    page_data(&page.text())
+}
+
+/// Email-first sign-in (spec 7.4) with a name in a verified domain: it finds its root only
+/// when both sides agree, as WebFinger resolution does, and only while the domain is held.
+#[tokio::test]
+async fn a_name_both_sides_agree_on_finds_the_account_on_the_login_page() {
+    let w = world_with(with_app);
+    let mut ada = person(&w.hub);
+    let acme = person(&w.hub);
+    let a = bearer(&w, &acme).await;
+    hold(&w, &acme, &a, "example.com").await;
+    give(&w, &a, "example.com", "ada", &ada.st.did).await;
+
+    // The domain's word alone: not yet.
+    let d = hinted_page(&w, "ada@example.com").await;
+    assert!(d["hint"]["did"].is_null(), "{d}");
+    let identify = |request_id: Value, identifier: &str| {
+        let app = w.app.clone();
+        let body = json!({"request_id": request_id, "identifier": identifier});
+        async move { call(&app, "POST", "/oauth/login/identify", None, Some(body)).await }
+    };
+    assert_eq!(identify(d["request_id"].clone(), "ada@example.com").await.status, StatusCode::NOT_FOUND);
+
+    link_alias(&w.hub, &mut ada, ALIAS);
+    let d = hinted_page(&w, "ada@example.com").await;
+    assert_eq!(d["hint"]["did"], ada.st.did);
+    for typed in ["ada@example.com", "Ada@Example.COM", "acct:ada@example.com"] {
+        let r = identify(d["request_id"].clone(), typed).await;
+        assert_eq!(r.status, StatusCode::OK, "{typed}: {}", r.text());
+        assert_eq!(r.json()["did"], ada.st.did);
+    }
+    // A DID the hub serves is found too; one it doesn't is not.
+    assert_eq!(identify(d["request_id"].clone(), &ada.st.did).await.json()["did"], ada.st.did);
+    assert_eq!(identify(d["request_id"].clone(), "did:kith:nobody").await.status, StatusCode::NOT_FOUND);
+
+    // The domain changes hands: the name stops finding anyone.
+    let other = person(&w.hub);
+    let o = bearer(&w, &other).await;
+    w.net.txt.lock().unwrap().clear();
+    hold(&w, &other, &o, "example.com").await;
+    assert_eq!(identify(d["request_id"].clone(), "ada@example.com").await.status, StatusCode::NOT_FOUND);
 }

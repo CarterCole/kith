@@ -857,6 +857,8 @@ async fn browser_passkey_enrollment() {
     let page = get(&w.app, &authorize_url("app", APP_CB, &challenge, ""), None).await;
     let r = login_with_passkey(&w, &page, &new_pk).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // The browser said which credential it made, so the email step can ask for it.
+    assert_eq!(w.hub.passkey_credentials(&w.st.did), vec!["cred1".to_string()]);
 }
 
 #[tokio::test]
@@ -2986,4 +2988,105 @@ async fn the_admin_role_works_the_org_queue_from_a_hub_session() {
     assert_eq!(r.status, StatusCode::FORBIDDEN, "another origin: {}", r.text());
     let r = approve(Some(ORIGIN)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "past the checks, to a request that isn't there: {}", r.text());
+}
+
+/// `login_hint` (OIDC Core 3.1.2.1) says who the app expects. A hub session of someone else
+/// is not reused for it, so a shared browser does not hand the app the wrong account; a
+/// hint that names nobody this hub knows is only a hint, and changes nothing.
+#[tokio::test]
+async fn login_hint_keeps_sso_from_signing_in_someone_else() {
+    let w = world();
+    let (_, challenge) = pkce();
+    let page = get(&w.app, &authorize_url("app", APP_CB, &challenge, ""), None).await;
+    let r = login_with_passkey(&w, &page, &w.passkey).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let cookie = r.cookie().expect("session cookie");
+
+    // Another identity this hub holds a log for.
+    let root = LocalSigner::generate(KeyType::Ed25519);
+    let next = SignerPolicy::single(LocalSigner::generate(KeyType::Ed25519).id);
+    let mut inc = new_inception(SignerPolicy::single(&root.id), &next, vec![]);
+    inc.sign(&root).unwrap();
+    let log = vec![inc];
+    let bob = verify_log(&log, &VerifyOptions::default()).unwrap();
+    w.hub.put_kel(&bob.did, log).unwrap();
+
+    let hinted = |hint: &str, extra: &str| authorize_url("app", APP_CB, &challenge, &format!("&login_hint={}{extra}", enc(hint)));
+
+    // The session's own identity: SSO as before.
+    let r = get(&w.app, &hinted(&w.st.did, ""), Some(&cookie)).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text());
+    assert!(query(&r.location()).contains_key("code"));
+
+    // Someone else: the login page, which knows who is expected.
+    let r = get(&w.app, &hinted(&bob.did, ""), Some(&cookie)).await;
+    assert_eq!(r.status, StatusCode::OK, "the login page, not a code for the wrong account");
+    let d = page_data(&r.text());
+    assert_eq!(d["hint"]["identifier"], bob.did);
+    assert_eq!(d["hint"]["did"], bob.did);
+    assert!(d["step_up"].is_null(), "a session of someone else is not stepped up either");
+    let r = get(&w.app, &hinted(&bob.did, "&prompt=none"), Some(&cookie)).await;
+    assert_eq!(query(&r.location())["error"], "login_required");
+
+    // A hint the hub can't place is only a hint.
+    let r = get(&w.app, &hinted("nobody@example.com", ""), Some(&cookie)).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(query(&r.location()).contains_key("code"));
+    let page = get(&w.app, &hinted("nobody@example.com", ""), None).await;
+    let d = page_data(&page.text());
+    assert_eq!(d["hint"]["identifier"], "nobody@example.com");
+    assert!(d["hint"]["did"].is_null());
+
+    // Too long to be anyone's address: ignored.
+    let page = get(&w.app, &hinted(&"a".repeat(300), ""), None).await;
+    assert!(page_data(&page.text())["hint"].is_null());
+}
+
+/// The email step (spec 7.4.1) narrows the passkey prompt to the account it found: the hub
+/// remembers the credential id the browser sent with a passkey that verified, and answers
+/// it while that device is active in the log.
+#[tokio::test]
+async fn the_email_step_narrows_the_passkey_prompt_to_that_account() {
+    let w = world();
+    let (_, challenge) = pkce();
+    let hinted = || authorize_url("app", APP_CB, &challenge, &format!("&login_hint={}", enc(&w.st.did)));
+    let login = |cred: &str, passkey: &LocalSigner| {
+        let (app, did, cred, passkey) = (w.app.clone(), w.st.did.clone(), cred.to_string(), passkey.clone());
+        let url = authorize_url("app", APP_CB, &challenge, "");
+        async move {
+            let page = get(&app, &url, None).await;
+            let d = page_data(&page.text());
+            let mut factor = passkey_factor(&passkey, d["message"].as_str().unwrap(), ORIGIN);
+            factor["credential_id"] = json!(cred);
+            post_json(&app, "/oauth/login", json!({"request_id": d["request_id"], "challenge_id": d["challenge_id"], "did": did, "factors": [factor]})).await
+        }
+    };
+
+    // Nothing known yet: the page asks for any passkey, as before.
+    let d = page_data(&get(&w.app, &hinted(), None).await.text());
+    assert_eq!(d["hint"]["did"], w.st.did);
+    assert_eq!(d["hint"]["credentials"], json!([]));
+
+    // A passkey that does not verify teaches the hub nothing, and neither does a malformed id.
+    assert_eq!(login("ZXZpbA", &LocalSigner::generate(KeyType::P256)).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(login("not an id!", &w.passkey).await.status, StatusCode::OK);
+    assert_eq!(login(&"A".repeat(2000), &w.passkey).await.status, StatusCode::OK);
+    assert!(w.hub.passkey_credentials(&w.st.did).is_empty());
+
+    let r = login("cGhvbmUtY3JlZA", &w.passkey).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let d = page_data(&get(&w.app, &hinted(), None).await.text());
+    assert_eq!(d["hint"]["credentials"], json!(["cGhvbmUtY3JlZA"]));
+    let r = post_json(&w.app, "/oauth/login/identify", json!({"request_id": d["request_id"], "identifier": w.st.did})).await;
+    assert_eq!(r.json(), json!({"did": w.st.did, "credentials": ["cGhvbmUtY3JlZA"]}));
+
+    // Revoking the device in the log takes its credential out of the answer.
+    let mut ev = next_event(&w.st, EventBody::RevokeDevice { device_id: "phone".into(), reason: None });
+    ev.sign(&w.root).unwrap();
+    let mut log = w.log.clone();
+    log.push(ev);
+    w.hub.put_kel(&w.st.did, log).unwrap();
+    assert!(w.hub.passkey_credentials(&w.st.did).is_empty());
+    let d = page_data(&get(&w.app, &hinted(), None).await.text());
+    assert_eq!(d["hint"]["credentials"], json!([]));
 }

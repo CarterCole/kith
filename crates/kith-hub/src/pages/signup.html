@@ -391,7 +391,7 @@ $("create").onclick = async () => {
     const key = p256DidKey(spki);
 
     status("Passkey created. Confirm with it once to finish.");
-    const proposed = await postJSON(`/v1/signup/${id}/key`, { key, recovery_key: recovery.key });
+    const proposed = await postJSON(`/v1/signup/${id}/key`, { key, recovery_key: recovery.key, credential_id: b64u(cred.rawId) });
     if (!proposed.ok) throw new Error(proposed.body.error_description || "could not register the passkey");
 
     const a = await navigator.credentials.get({

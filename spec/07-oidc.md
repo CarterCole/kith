@@ -284,12 +284,17 @@ These optional parameters are also honoured:
 | `prompt=consent` | always show the consent page, even for an `implied` client |
 | `max_age=N` | reuse a session only if it authenticated within N seconds |
 | `acr_values=urn:kith:acr:aal2` | minimum assurance. The least strict value listed wins, combined with the client's `min_aal`. |
+| `login_hint=ada@example.com` | who the app expects: an email address, a name in a verified domain, or a DID. The login page starts from it (§7.4.1), and a hub session of another identity is not reused for the request. |
 
 **SSO.** A successful login sets the hub session cookie `kith_session`:
 - `HttpOnly`, `SameSite=Lax`, 12 hours, and `Secure` when the issuer is https.
 - A later authorization request for any client reuses the session. It skips the login
   page if the session is fresh enough, meets the required AAL, and its device is still
   active in the KEL.
+- With a `login_hint` that names an identity (§7.4.1) other than the session's, the
+  session is neither reused nor stepped up: the login page is shown, and `prompt=none`
+  answers `login_required`. A shared browser does not hand the app the wrong account. A
+  hint that names no identity the hub can place changes nothing; it is only a hint.
 
 ### 7.3.1 Step-up
 
@@ -338,6 +343,7 @@ whether to share what the client requested (`GET /oauth/consent?request_id=…`)
 The page is served by the hub with a per-response CSP nonce. Its data is embedded as
 JSON and read with `textContent`, never interpolated into HTML.
 
+0. **Email first** (§7.4.1): an address or DID that finds the account.
 1. **Passkey (username-less).**
    - The page calls `navigator.credentials.get({ challenge: SHA-256(message), rpId,
      allowCredentials: [] })`.
@@ -361,6 +367,60 @@ The page posts `{request_id, challenge_id, did, factors}` to `POST /oauth/login`
   a hardware security key is needed (AAL3). The page never shows the code box before
   it knows the identity has an authenticator; the user can still open it from "Other
   ways to sign in".
+
+### 7.4.1 Email first
+
+The page opens with one box, "Email or Kith identity", and a Continue button, as a
+work sign-in page does. The passkey button stays beside it, so someone with a passkey on
+this device never has to type anything.
+
+Continue posts `{request_id, identifier}` to `POST /oauth/login/identify`:
+- `200 {did, credentials}`: the account the identifier names, and the credential ids of
+  its passkeys (below). The page fills the DID in for the ways that need one (a wallet,
+  an upstream provider) and asks for the passkey with `allowCredentials` set to those
+  ids, so the browser offers only this account's passkeys.
+- `404 not_found`: no account the hub can tell about. The page says so and offers the
+  other ways in, and sign-up when the hub has it.
+- `400` when the request is unknown or expired. The endpoint has its own rate limit per
+  address, the size of the login one.
+
+An identifier names an identity when it is one of these, tried in this order, and at most
+256 characters:
+1. a DID whose log this hub holds;
+2. a name in a verified domain whose holder is live and whose root's log links it
+   (§7.8.4), in any of its spellings (`ada@example.com`, `acct:`, `mailto:`, any case);
+3. a published, fresh email address or phone number (§7.8.2).
+
+Each of these is something anyone can already look up (the log, WebFinger, the contact
+lookup), so the box tells nobody anything new. A private contact, a name only the domain
+has given, and a name whose domain went stale all answer `404`, the same as an address
+nobody holds.
+
+**Credential ids.** A passkey's assertion does not sign its credential id, and the log
+does not hold it, so the hub learns it from the browser. Each webauthn factor may carry
+`credential_id`, the credential's `rawId` in base64url, and so may
+`POST /v1/enroll/{id}/key` (§7.7) and `POST /v1/signup/{id}/key` (§7.11).
+- The hub keeps an id only after that passkey has proved itself for that identity: a
+  whole sign-in that succeeded, an enrollment's signature, a sign-up's inception. A sign-in
+  that fails teaches it nothing.
+- It keeps the id under the identity and the device it verified with, so an id the
+  browser made up can only ever add to the list of the identity that signed in. An id
+  that is not 1 to 1364 base64url characters (WebAuthn's 1023 bytes) is ignored, and the
+  sign-in goes ahead.
+- At most 20 per identity, the most recently used. The answer lists only those whose
+  device is a passkey with the `session` capability active in the log now, so revoking
+  the device takes its id out.
+- A credential id is a random value scoped to this hub's RP id, and the hub tells it only
+  for an identity the box could name anyway, as relying parties that ask for a user name
+  first do.
+
+If the narrowed prompt fails (a passkey the hub has not seen yet, on a new device), the
+page asks once more with an empty `allowCredentials`, offering every passkey for the RP.
+
+An app that already knows the address sends it as `login_hint` (§7.3). The page data then
+carries `hint: {identifier, did, credentials}` (`did` null and `credentials` empty when
+it names nobody), the box is filled in, and the page goes straight to the passkey. An app that has only the address finds the
+hub through WebFinger (§7.8.4).
 
 The challenge message is SIWE/CAIP-122-shaped and names the client:
 
@@ -894,8 +954,16 @@ log links. The domain is lower-cased as in §7.8.3. A name has one root.
     { "rel": "urn:kith:root", "href": "did:kith:…",
       "properties": { "urn:kith:hub": "https://hub.example" } },
     { "rel": "http://webfinger.net/rel/profile-page", "type": "application/json",
-      "href": "https://hub.example/v1/profile/did:kith:…" } ] }
+      "href": "https://hub.example/v1/profile/did:kith:…" },
+    { "rel": "http://openid.net/specs/connect/1.0/issuer",
+      "href": "https://hub.example" } ] }
 ```
+
+The last link is OpenID Connect Discovery 1.0 §2: an app that has only `ada@example.com`
+asks `…/.well-known/webfinger?resource=acct:ada@example.com&rel=http://openid.net/specs/connect/1.0/issuer`
+and sends her to that issuer with `login_hint=ada@example.com` (§7.4.1). It names the
+hub, not the person, so it is served for every live name, linked or not; the login page
+still finds the account only once both sides agree.
 
 It is served as `application/jrd+json` with `Access-Control-Allow-Origin: *` (RFC 7033 §5)
 and `Cache-Control: public, max-age=60`. `rel` (repeatable) keeps only the links of those
@@ -935,7 +1003,7 @@ Not yet implemented:
   itself, with no domain behind it).
 - A name that points at a root whose log another hub serves.
 - Deleting names whose giver lost the domain; they are only unserved.
-- `aliases`, `titles` and `properties` beyond the two links above in the JRD.
+- `aliases`, `titles` and `properties` beyond the three links above in the JRD.
 
 ## 7.9 Deployment notes
 
@@ -1087,7 +1155,7 @@ passkey and nothing else. It is off by default: it turns a hub into an open regi
 ```
 Browser  POST /v1/signup                        → {id, handle, rp_id}
          navigator.credentials.create({ user.id = handle, ES256, resident key })
-         POST /v1/signup/{id}/key {key, recovery_key}
+         POST /v1/signup/{id}/key {key, recovery_key, credential_id?}
                                                 → {message}   the inception to sign
          navigator.credentials.get({ challenge = SHA-256(message) })
          POST /v1/signup/{id}/sig {sig}         → {did}
@@ -1454,6 +1522,10 @@ behind "Sign in with your phone" under "Other ways to sign in" on a touch screen
 ## 7.16 Not yet implemented
 
 - A page for the user to review and withdraw remembered consent (the admin API can).
+- Email-first sign-in that sends an org's people to the org's own identity provider
+  (home realm discovery: an email domain the org holds, mapped to an upstream provider),
+  and accounts created on a first sign-in through it.
+- `domain_hint`, and `login_hint` forwarded to an upstream provider.
 - Open client registration, and the registration management endpoint (RFC 7592).
 - Admitting applications (§7.2.1, draft): requests at `/v1/client-requests`, the
   operator's queue to approve or deny them, and adding a client under a chosen

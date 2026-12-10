@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 use kith_core::kel::{did_for_inception, new_inception, Device, DeviceKind, Event};
 use kith_core::keys::{KeyType, PublicKey, Sig};
 use kith_core::policy::SignerPolicy;
+use kith_core::session::KelResolver;
 use kith_core::util::{b64u_decode, now, random_id, sha256};
 use kith_core::webauthn::{self, AssertionCheck};
 
@@ -54,6 +55,8 @@ pub struct Attempt {
     created: i64,
     /// The passkey, and the inception it has to sign.
     pending: Option<(String, Event)>,
+    /// The passkey's credential id, as the browser gave it.
+    credential_id: Option<String>,
     /// A provider account that signed in first and is to be linked to the new identity.
     ticket: Option<Ticket>,
 }
@@ -178,6 +181,7 @@ pub async fn begin(
                 created: now(),
                 pending: None,
                 ticket,
+                credential_id: None,
             },
         );
     }
@@ -193,6 +197,9 @@ pub struct KeyReq {
     /// The public half of the recovery key the browser made. Its policy is the
     /// identity's pre-rotation commitment.
     recovery_key: String,
+    /// The new credential's `rawId`, base64url, for the email step (spec §7.4.1).
+    #[serde(default)]
+    credential_id: Option<String>,
 }
 
 pub async fn submit_key(
@@ -244,6 +251,7 @@ pub async fn submit_key(
         .into_response());
     }
     attempt.pending = Some((req.key, inception));
+    attempt.credential_id = req.credential_id;
     Ok(Json(json!({"message": message})))
 }
 
@@ -258,7 +266,7 @@ pub async fn submit_sig(
     Json(req): Json<SigReq>,
 ) -> Result<Response, Response> {
     closed(&h)?;
-    let (handle, key, mut inception, ticket) = {
+    let (handle, key, mut inception, ticket, credential_id) = {
         let mut m = h.signups.lock().unwrap();
         m.retain(|_, a| a.created + SIGNUP_TTL > now());
         let a = m.get(&id).ok_or_else(expired)?;
@@ -270,6 +278,7 @@ pub async fn submit_sig(
             key,
             inception,
             a.ticket.clone(),
+            a.credential_id.clone(),
         )
     };
     if req.sig.signer != key || req.sig.alg != "WebAuthn" {
@@ -319,6 +328,11 @@ pub async fn submit_sig(
         return Err(e.into_response());
     }
     h.signups.lock().unwrap().remove(&id);
+    if let (Some(c), Ok(st)) = (&credential_id, h.resolve(&did)) {
+        if let Some(dev) = st.devices.values().find(|d| d.key == key) {
+            h.remember_credential(&did, &dev.id, c);
+        }
+    }
 
     let mut out = json!({"did": did});
     let mut session = None;

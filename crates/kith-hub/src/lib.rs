@@ -12,6 +12,7 @@
 //! | `GET  /.well-known/jwks.json`             | token verification keys (EdDSA + RS256)         |
 //! | `GET  /oauth/authorize`                   | OIDC authorization endpoint (code + PKCE)       |
 //! | `POST /oauth/login`                       | login page posts passkey / wallet / TOTP here   |
+//! | `POST /oauth/login/identify`              | login page: the account an email or DID names, and its passkeys (email first) |
 //! | `GET, POST /oauth/consent`                | consent page, and its Allow / Deny decision     |
 //! | `POST /oauth/register`                    | dynamic client registration (RFC 7591), if enabled |
 //! | `GET  /oauth/upstream/{id}/start`, `…/callback` | sign in through Telegram or another upstream OIDC provider (see [`upstream`]) |
@@ -101,6 +102,8 @@ pub const TT_SESSION: &str = "urn:kith:params:oauth:token-type:session";
 pub const TT_DELEGATION: &str = "urn:kith:params:oauth:token-type:delegation";
 /// Wrong TOTP codes before the factor is locked, and for how long.
 pub const TOTP_MAX_FAILURES: u32 = 5;
+/// The longest passkey credential id the hub keeps: WebAuthn's 1023 bytes, in base64url.
+pub const MAX_CREDENTIAL_ID: usize = 1364;
 pub const TOTP_LOCKOUT: i64 = 15 * 60;
 
 /// At most `max` attempts per `window_secs`, per client address. `max: 0` turns the
@@ -398,6 +401,10 @@ pub enum Factor {
     Webauthn {
         #[serde(default)]
         device_id: Option<String>,
+        /// The credential's `rawId`, base64url. Not signed: the hub only remembers it for
+        /// the identity whose passkey verified, to narrow a later prompt (spec §7.4.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential_id: Option<String>,
         authenticator_data: String,
         client_data_json: String,
         signature: String,
@@ -744,6 +751,30 @@ impl Hub {
         }
     }
 
+    /// The credential ids of `did`'s passkeys, for `allowCredentials` after the email
+    /// step (spec §7.4.1): only those of passkey devices that are active in the log now,
+    /// most recently used first.
+    pub fn passkey_credentials(&self, did: &str) -> Vec<String> {
+        let Ok(st) = self.resolve(did) else { return vec![] };
+        self.store
+            .passkey_credentials(did)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, dev)| st.devices.get(dev).is_some_and(|d| d.kind == DeviceKind::Passkey && d.has_cap("session")))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Remember the credential id the browser gave with a passkey of `did`'s device that
+    /// just proved itself. A malformed id is ignored: it is only ever a hint.
+    pub(crate) fn remember_credential(&self, did: &str, device_id: &str, credential_id: &str) {
+        let well_formed = (1..=MAX_CREDENTIAL_ID).contains(&credential_id.len())
+            && credential_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if well_formed {
+            let _ = self.store.put_passkey_credential(did, device_id, credential_id, now());
+        }
+    }
+
     /// Whether the upstream account `alias` may still sign in as `st`: linked in the
     /// identity's own log, or at sign-up with that provider (spec §7.11).
     pub(crate) fn alias_linked(&self, st: &KeyState, alias: &str) -> bool {
@@ -833,6 +864,7 @@ impl Hub {
         let mut aal = 0u8;
         let mut amr = Vec::<String>::new();
         let mut kinds = BTreeSet::new();
+        let mut learned: Vec<(String, String)> = Vec::new();
         let mut dev = None;
         let mut alias = None;
         // A one-time code is a second factor: it is looked at only once another factor of
@@ -875,6 +907,7 @@ impl Hub {
                 }
                 Factor::Webauthn {
                     device_id,
+                    credential_id,
                     authenticator_data,
                     client_data_json,
                     signature,
@@ -922,6 +955,9 @@ impl Hub {
                     }
                     dev = Some(d.id.clone());
                     kinds.insert("possession");
+                    if let Some(c) = credential_id {
+                        learned.push((d.id.clone(), c.clone()));
+                    }
                 }
                 Factor::Totp { code } => {
                     let onto_holds = onto.is_some_and(|o| o.st.did == st.did && !o.rests_on_totp_alone() && o.aal > 0);
@@ -951,6 +987,10 @@ impl Hub {
         }
         if aal == 0 {
             return Err(ApiError::unauthorized("no factors"));
+        }
+        // Only now that every factor held: a sign-in that failed teaches the hub nothing.
+        for (device_id, c) in &learned {
+            self.remember_credential(&st.did, device_id, c);
         }
         if kinds.len() >= 2 {
             aal = aal.max(2);
@@ -1620,6 +1660,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/.well-known/jwks.json", get(jwks))
         .route("/oauth/authorize", get(oidc::authorize))
         .route("/oauth/login", post(oidc::login))
+        .route("/oauth/login/identify", post(oidc::identify))
         .route(
             "/oauth/consent",
             get(oidc::consent_page).post(oidc::consent),

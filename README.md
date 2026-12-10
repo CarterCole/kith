@@ -146,6 +146,7 @@ kith domain attest example.com --did acme    # ask any hub to look for a DID's p
 kith namespace add ada@example.com --to ada  # a domain you hold gives out a name; the hub answers WebFinger for it
 kith alias link mailto:ada@example.com       # she links it too, and then it resolves (both sides must agree)
 kith finger ada@example.com                  # find it through the hub's WebFinger, then check her log links it back
+                                             # apps send her to the hub with login_hint=ada@example.com (email first)
 kith whoami --full                           # your log, devices, sessions and recovery state; the paper keys this machine holds
 curl https://hub.example/v1/profile/did:kith:…   # the public view: what the log makes public, no token
 kith hub serve --email-from no-reply@example.com --sms-from +15555550199   # send codes with SES and End User Messaging (build with --features aws)
@@ -260,7 +261,7 @@ permit(principal in Role::"billing-reader", action == Action::"Document.read", r
 |------|------|
 | `spec/` | Normative spec and [conformance vectors](spec/test-vectors/) |
 | `crates/kith-core` | Keys, WebAuthn, signer policies, KEL, aliases, JWS, sessions, agent instances and delegation, access tokens, TOTP, Cedar authz, bundle file checks, verified-domain proofs, vault, policy DAG, revocations, beacons (drand, NIST 2.0), OpenTimestamps |
-| `crates/kith-hub` | Reference hub: KEL registry, challenge login, token exchange, TOTP, co-signer, verified email, phone and domain contacts (TXT, CNAME or HTML-file proof, witnessed by any hub), OpenID Connect provider with passkey login (or a phone's passkey, by QR code), step-up and enrollment pages, an account page that sets up an authenticator app, public profile and `whoami` views, names in a verified domain with WebFinger, org pages with policy drafts for the org's keys to sign, org registration through an operator's queue, SQLite state store, rate limits, admin API, block store and IPFS-gateway route, revocation feeds and heartbeats |
+| `crates/kith-hub` | Reference hub: KEL registry, challenge login, token exchange, TOTP, co-signer, verified email, phone and domain contacts (TXT, CNAME or HTML-file proof, witnessed by any hub), OpenID Connect provider with email-first or passkey login (or a phone's passkey, by QR code), step-up and enrollment pages, an account page that sets up an authenticator app, public profile and `whoami` views, names in a verified domain with WebFinger, org pages with policy drafts for the org's keys to sign, org registration through an operator's queue, SQLite state store, rate limits, admin API, block store and IPFS-gateway route, revocation feeds and heartbeats |
 | `crates/kith-cli` | `kith` binary, including the local bundle editor (`kith bundle edit`) and `kith agent` for instances of an agent device |
 | `packages/js` | `@kith/auth`: verifier, Cedar engine (wasm), GraphQL middleware, browser client, policy DAG slices, revocation follower, beacon verifiers |
 | `packages/python` | `kith-auth`: verifier, Cedar engine (cedarpy), graphql-core middleware |
