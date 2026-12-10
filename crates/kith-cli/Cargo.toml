@@ -57,6 +57,8 @@ hickory-resolver.workspace = true
 qrcode = { version = "0.14", default-features = false }
 # `kith bundle edit` serves its page on loopback.
 axum.workspace = true
+# A span per command when KITH_TELEMETRY is on (docs/telemetry.md).
+tracing.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

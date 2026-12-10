@@ -38,6 +38,7 @@ use kith_core::token::AccountAttestation;
 use kith_core::util::{b64u, b64u_decode, now, random_id, sha256};
 
 use crate::oidc::{cookie, dec, enc, with_params};
+use crate::telemetry::SendTraced;
 use crate::{pages, ApiError, ApiResult, Authn, Factor, Hub, TOKEN_TTL};
 
 pub const STATE_COOKIE: &str = "kith_upstream";
@@ -464,7 +465,7 @@ impl Hub {
         Ok(self
             .http
             .get(url)
-            .send()
+            .send_traced()
             .await?
             .error_for_status()?
             .json()
@@ -596,7 +597,7 @@ impl Hub {
         };
         let unavailable =
             |e: String| ApiError(StatusCode::BAD_GATEWAY, "upstream_error".into(), e, None);
-        let resp = req.send().await.map_err(|e| unavailable(e.to_string()))?;
+        let resp = req.send_traced().await.map_err(|e| unavailable(e.to_string()))?;
         let status = resp.status();
         let v: Value = resp.json().await.map_err(|e| unavailable(e.to_string()))?;
         if !status.is_success() {
@@ -636,10 +637,18 @@ impl Hub {
                 }
                 Ok(_) => {}
                 // The login stands on the ID token; it just carries fewer attributes.
-                Err(e) => eprintln!(
-                    "upstream {}: UserInfo failed, continuing without it: {e}",
-                    p.id
-                ),
+                Err(e) => {
+                    eprintln!(
+                        "upstream {}: UserInfo failed, continuing without it: {e}",
+                        p.id
+                    );
+                    tracing::warn!(
+                        exception.message = %format_args!("{e:#}"),
+                        exception.stacktrace = %format_args!("{e:?}"),
+                        upstream = %p.id,
+                        "upstream UserInfo failed, continuing without it"
+                    );
+                }
             }
         }
         Ok(claims)
@@ -650,7 +659,7 @@ impl Hub {
             .http
             .get(endpoint)
             .bearer_auth(access_token)
-            .send()
+            .send_traced()
             .await?
             .error_for_status()?
             .json()

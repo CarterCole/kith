@@ -30,6 +30,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 use base64::Engine as _;
+
+use crate::telemetry::SendTraced;
 use hmac::{Hmac, Mac};
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use rsa::signature::{SignatureEncoding, Signer};
@@ -1434,6 +1436,11 @@ pub async fn logout(
                 "logout: could not revoke refresh tokens of session {}: {e}",
                 s.id
             );
+            tracing::error!(
+                exception.message = %format_args!("{e:#}"),
+                exception.stacktrace = %format_args!("{e:?}"),
+                "logout: could not revoke the session's refresh tokens"
+            );
         }
     }
     let client_id = q.get("client_id").cloned().or_else(|| {
@@ -1529,7 +1536,7 @@ async fn send_logout_token(h: Arc<Hub>, client: Client, sid: String, did: String
             .post(uri)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(format!("logout_token={}", enc(&t)))
-            .send()
+            .send_traced()
             .await
             .and_then(|r| r.error_for_status())
             .map(|_| ())
@@ -1540,6 +1547,11 @@ async fn send_logout_token(h: Arc<Hub>, client: Client, sid: String, did: String
         eprintln!(
             "back-channel logout: could not notify {}: {e}",
             client.client_id
+        );
+        tracing::warn!(
+            exception.message = %e,
+            client_id = %client.client_id,
+            "back-channel logout: could not notify the client"
         );
     }
 }

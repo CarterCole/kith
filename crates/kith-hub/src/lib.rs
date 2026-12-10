@@ -49,6 +49,9 @@
 //!
 //! State that must outlive a restart is in one SQLite file in the data directory
 //! (see [`store`]).
+//!
+//! With `kith hub serve --telemetry` the hub exports OpenTelemetry traces, metrics and
+//! logs over OTLP/HTTP (see [`telemetry`] and `docs/telemetry.md`).
 
 // ApiError carries an HTTP status plus a JSON body; boxing it buys nothing here.
 #![allow(clippy::result_large_err)]
@@ -72,6 +75,7 @@ pub mod profile;
 pub mod qr;
 pub mod signup;
 pub mod store;
+pub mod telemetry;
 pub mod upstream;
 pub mod work;
 
@@ -348,6 +352,13 @@ impl From<kith_core::Error> for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
+        // A 500: export the whole chain, and the backtrace when RUST_BACKTRACE captured
+        // one, with the request's trace id (nothing is printed; telemetry off, nothing).
+        tracing::error!(
+            exception.message = %format_args!("{e:#}"),
+            exception.stacktrace = %format_args!("{e:?}"),
+            "internal error"
+        );
         ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
             "server_error".into(),
@@ -596,6 +607,13 @@ impl Hub {
                 if slot.error.as_deref() != Some(msg.as_str()) {
                     eprintln!(
                         "policy bundle {}: {msg}; still using the one loaded at {}",
+                        path.display(),
+                        slot.loaded_at
+                    );
+                    tracing::error!(
+                        exception.message = %msg,
+                        exception.stacktrace = %format_args!("{e:?}"),
+                        "policy bundle {}: still using the one loaded at {}",
                         path.display(),
                         slot.loaded_at
                     );
@@ -1257,6 +1275,10 @@ fn cloudfront_viewer(headers: &HeaderMap, secrets: &[String]) -> Option<String> 
                 "a request carried the CloudFront secret but no single valid CloudFront-Viewer-Address; \
                  using the proxy's address instead (spec §7.9)"
             );
+            tracing::warn!(
+                "a request carried the CloudFront secret but no single valid CloudFront-Viewer-Address; \
+                 using the proxy's address instead (spec §7.9)"
+            );
         }
     }
     ip
@@ -1307,7 +1329,9 @@ async fn put_kel(
     Path(did): Path<String>,
     Json(events): Json<Vec<Event>>,
 ) -> ApiResult<Json<Value>> {
-    let st = h.put_kel(&did, events)?;
+    let st = h.put_kel(&did, events);
+    telemetry::count_kel_append(st.is_ok());
+    let st = st?;
     Ok(Json(
         json!({"did": st.did, "seq": st.seq, "digest": st.digest}),
     ))
@@ -1365,8 +1389,11 @@ async fn verify(
     let did = ch
         .did
         .ok_or_else(|| ApiError::bad("invalid_request", "challenge is not bound to an identity"))?;
-    let a = h.authenticate(&did, &ch.message, &req.factors)?;
-    Ok(Json(h.issue(&a, &req.audience, None)?))
+    let issued = h
+        .authenticate(&did, &ch.message, &req.factors)
+        .and_then(|a| h.issue(&a, &req.audience, None));
+    telemetry::count_token_request("challenge", issued.is_ok());
+    Ok(Json(issued?))
 }
 
 /// `POST /oauth/token` (and legacy `/v1/oauth/token`): every grant type.
@@ -1402,11 +1429,13 @@ async fn token(
         h.limit_totp(&ip)?;
     }
     let body = match req.grant_type.as_str() {
-        "urn:ietf:params:oauth:grant-type:token-exchange" => token_exchange(&h, &req)?,
-        "authorization_code" => oidc::code_grant(&h, &headers, &req)?,
-        "refresh_token" => oidc::refresh_grant(&h, &headers, &req)?,
-        other => return Err(ApiError::bad("unsupported_grant_type", other)),
+        "urn:ietf:params:oauth:grant-type:token-exchange" => token_exchange(&h, &req),
+        "authorization_code" => oidc::code_grant(&h, &headers, &req),
+        "refresh_token" => oidc::refresh_grant(&h, &headers, &req),
+        other => Err(ApiError::bad("unsupported_grant_type", other)),
     };
+    telemetry::count_token_request(telemetry::grant_label(&req.grant_type), body.is_ok());
+    let body = body?;
     let mut r = Json(body).into_response();
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1651,7 +1680,7 @@ async fn home(State(h): State<Arc<Hub>>, headers: HeaderMap) -> Response {
 }
 
 pub fn router(hub: Arc<Hub>) -> Router {
-    Router::new()
+    let r = Router::new()
         .route("/.well-known/openid-configuration", get(oidc::discovery))
         .route(
             "/.well-known/oauth-authorization-server",
@@ -1783,10 +1812,26 @@ pub fn router(hub: Arc<Hub>) -> Router {
             delete(admin::revoke_grant),
         )
         .layer(axum::middleware::from_fn_with_state(hub.clone(), cors::layer))
-        .with_state(hub)
+        .with_state(hub);
+    if telemetry::enabled() {
+        r.layer(axum::middleware::from_fn(telemetry::http_layer))
+    } else {
+        r
+    }
 }
 
 pub async fn serve(cfg: HubConfig, addr: &str) -> anyhow::Result<()> {
+    serve_until(cfg, addr, std::future::pending()).await
+}
+
+/// [`serve`] until `stop` resolves (with telemetry on, Ctrl-C or SIGTERM, so the caller
+/// can flush what is buffered). Open connections are dropped, not drained: the
+/// revocation feeds never end on their own.
+pub async fn serve_until(
+    cfg: HubConfig,
+    addr: &str,
+    stop: impl std::future::Future<Output = ()> + Send,
+) -> anyhow::Result<()> {
     let hub = Hub::open(cfg)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tokio::spawn(org::heartbeat_loop(hub.clone()));
@@ -1797,6 +1842,11 @@ pub async fn serve(cfg: HubConfig, addr: &str) -> anyhow::Result<()> {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 if let Err(e) = hub.store.sweep(now()) {
                     eprintln!("store sweep failed: {e}");
+                    tracing::error!(
+                        exception.message = %format_args!("{e:#}"),
+                        exception.stacktrace = %format_args!("{e:?}"),
+                        "store sweep failed"
+                    );
                 }
             }
         }
@@ -1810,17 +1860,32 @@ pub async fn serve(cfg: HubConfig, addr: &str) -> anyhow::Result<()> {
         hub.cfg.data_dir.join(store::FILE).display()
     );
     if !hub.cfg.cloudfront_secrets.is_empty() {
+        tracing::info!(
+            cloudfront_secrets = hub.cfg.cloudfront_secrets.len(),
+            behind_proxy = hub.cfg.behind_proxy,
+            "client addresses from CloudFront-Viewer-Address"
+        );
         eprintln!(
             "client addresses: CloudFront-Viewer-Address on requests with the CloudFront secret ({} accepted), otherwise {}",
             hub.cfg.cloudfront_secrets.len(),
             if hub.cfg.behind_proxy { "the last X-Forwarded-For entry" } else { "the peer" }
         );
     }
-    axum::serve(
+    tracing::info!(
+        issuer = %hub.cfg.issuer,
+        rp_id = %hub.cfg.rp_id,
+        oidc_clients = hub.cfg.clients.len(),
+        upstreams = hub.cfg.upstreams.len(),
+        "kith hub listening on http://{addr}"
+    );
+    let server = axum::serve(
         listener,
         router(hub).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
+    );
+    tokio::select! {
+        served = std::future::IntoFuture::into_future(server) => served?,
+        () = stop => tracing::info!("kith hub stopping"),
+    }
     Ok(())
 }
 

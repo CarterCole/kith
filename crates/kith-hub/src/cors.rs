@@ -118,6 +118,11 @@ impl Hub {
                 Ok(cs) => cs.iter().any(has),
                 Err(e) => {
                     eprintln!("cors: cannot list clients: {e}");
+                    tracing::error!(
+                        exception.message = %format_args!("{e:#}"),
+                        exception.stacktrace = %format_args!("{e:?}"),
+                        "cors: cannot list clients"
+                    );
                     false
                 }
             }
