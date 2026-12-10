@@ -36,6 +36,7 @@ use kith_core::token::AccountAttestation;
 use kith_core::util::{now, random_id};
 
 use crate::contacts::{view, PUBLIC_AUDIENCE};
+use crate::telemetry::SendTraced;
 use crate::{ApiError, ApiResult, ClientIp, Hub, RateLimit, TOKEN_TTL};
 
 /// How long a witness statement lasts. Short on purpose: it says what this hub saw just
@@ -193,7 +194,7 @@ impl DomainProbe for SystemProbe {
                 anyhow::bail!("{host} resolves to {bad}, which is not a public address");
             }
             let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(PROBE_TIMEOUT).resolve_to_addrs(host, &ips.iter().map(|ip| SocketAddr::new(*ip, 443)).collect::<Vec<_>>()).build()?;
-            let mut resp = client.get(format!("https://{host}{path}")).header("accept", "text/html, text/plain").send().await?;
+            let mut resp = client.get(format!("https://{host}{path}")).header("accept", "text/html, text/plain").send_traced().await?;
             if resp.status() != reqwest::StatusCode::OK {
                 anyhow::bail!("HTTP {} (redirects are not followed)", resp.status());
             }

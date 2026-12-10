@@ -615,6 +615,20 @@ enum HubCmd {
         /// Only text numbers starting with this E.164 prefix, e.g. +1 (repeatable).
         #[arg(long = "phone-prefix")]
         phone_prefixes: Vec<String>,
+        /// Export traces, metrics and logs over OTLP/HTTP (docs/telemetry.md). Off by
+        /// default; OTEL_SDK_DISABLED=true keeps it off.
+        #[arg(long, env = "KITH_TELEMETRY", value_parser = clap::builder::BoolishValueParser::new(), action = clap::ArgAction::SetTrue)]
+        telemetry: bool,
+        /// OTLP/HTTP endpoint; /v1/traces, /v1/metrics and /v1/logs go under it.
+        #[arg(long, env = "OTEL_EXPORTER_OTLP_ENDPOINT", default_value = kith_hub::telemetry::DEFAULT_ENDPOINT)]
+        otlp_endpoint: String,
+        /// The service.name telemetry is reported under.
+        #[arg(long, env = "OTEL_SERVICE_NAME", default_value = "kith-hub")]
+        otel_service_name: String,
+        /// Fraction of new traces to keep, 0.0 to 1.0 (a caller's traceparent decides
+        /// for the traces it starts).
+        #[arg(long, env = "KITH_TRACE_SAMPLE_RATIO", default_value_t = 1.0)]
+        trace_sample_ratio: f64,
     },
 }
 
@@ -1173,7 +1187,16 @@ impl Home {
 }
 
 fn http() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::new()
+    // With KITH_TELEMETRY on, send this run's traceparent so the hub's spans join its
+    // trace. Off, there is no header and this is the plain client.
+    let headers = kith_hub::telemetry::trace_headers();
+    if headers.is_empty() {
+        return reqwest::blocking::Client::new();
+    }
+    reqwest::blocking::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new())
 }
 
 fn check(resp: reqwest::blocking::Response) -> Result<Value> {
@@ -1407,7 +1430,46 @@ fn print(v: &Value) {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    use clap::{CommandFactory, FromArgMatches};
+    let mut matches = Cli::command().get_matches();
+    let command = command_name(&matches);
+    let cli = Cli::from_arg_matches_mut(&mut matches)
+        .map_err(|e| e.format(&mut Cli::command()))
+        .unwrap_or_else(|e| e.exit());
+    if matches!(cli.cmd, Cmd::Hub(HubCmd::Serve { .. })) {
+        // The hub sets up its own telemetry, from its flags.
+        return run(cli);
+    }
+    // KITH_TELEMETRY=1: one trace per command, which the hub's spans join. Traces
+    // only, and nothing printed: the command's output stays as it is.
+    let config = kith_hub::telemetry::TelemetryConfig::from_env("kith-cli");
+    let Some(otel) = kith_hub::telemetry::init(&config, kith_hub::telemetry::Signals::TracesOnly)? else {
+        return run(cli);
+    };
+    let span = tracing::info_span!("kith", otel.name = %command, otel.status_code = tracing::field::Empty);
+    let result = span.in_scope(|| run(cli));
+    if result.is_err() {
+        span.record("otel.status_code", "ERROR");
+    }
+    drop(span);
+    // A collector that is down must not change what the command prints or returns.
+    let _ = otel.shutdown();
+    result
+}
+
+/// `kith device add`: the subcommand names only, never their arguments.
+fn command_name(m: &clap::ArgMatches) -> String {
+    let mut name = String::from("kith");
+    let mut m = m;
+    while let Some((sub, next)) = m.subcommand() {
+        name.push(' ');
+        name.push_str(sub);
+        m = next;
+    }
+    name
+}
+
+fn run(cli: Cli) -> Result<()> {
     let dir = cli.home.clone().unwrap_or_else(|| {
         PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".kith")
     });
@@ -1437,6 +1499,10 @@ fn main() -> Result<()> {
         sms_configuration_set,
         aws_region,
         phone_prefixes,
+        telemetry,
+        otlp_endpoint,
+        otel_service_name,
+        trace_sample_ratio,
     }) = cli.cmd
     {
         // Browsers only allow passkeys on "localhost", not "127.0.0.1", so default to it.
@@ -1519,7 +1585,32 @@ fn main() -> Result<()> {
             }),
             (None, false) => kith_hub::contacts::Delivery::None,
         };
-        return tokio::runtime::Runtime::new()?.block_on(kith_hub::serve(cfg, &addr));
+        let telemetry = kith_hub::telemetry::TelemetryConfig {
+            enabled: telemetry,
+            otlp_endpoint,
+            service_name: otel_service_name,
+            sample_ratio: trace_sample_ratio,
+        }
+        .honour_sdk_disabled(|k| std::env::var(k).ok());
+        let Some(otel) = kith_hub::telemetry::init(&telemetry, kith_hub::telemetry::Signals::All)? else {
+            return tokio::runtime::Runtime::new()?.block_on(kith_hub::serve(cfg, &addr));
+        };
+        // With telemetry on, Ctrl-C and SIGTERM stop the hub so that what is buffered
+        // is exported before it exits.
+        let rt = tokio::runtime::Runtime::new()?;
+        let served = rt.block_on(kith_hub::serve_until(cfg, &addr, kith_hub::telemetry::shutdown_signal()));
+        if let Err(e) = &served {
+            tracing::error!(
+                exception.message = %format_args!("{e:#}"),
+                exception.stacktrace = %format_args!("{e:?}"),
+                "kith hub stopped"
+            );
+        }
+        rt.shutdown_timeout(std::time::Duration::from_secs(2));
+        if let Err(e) = otel.shutdown() {
+            eprintln!("telemetry: {e:#}");
+        }
+        return served;
     }
 
     // Bundle files need no identity of their own.
