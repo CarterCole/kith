@@ -124,6 +124,8 @@
     already public (a DID's log, a name both sides agree on, a published contact).
     `login_hint` fills the box in and keeps SSO from reusing a session of someone else,
     and WebFinger names the hub as the OpenID issuer of each name (OIDC Discovery §2).
+    The hub remembers the credential ids of passkeys that signed in, enrolled or signed up,
+    so the passkey prompt after the email step offers only that account's passkeys.
     Tested in process (`tests/oidc.rs`, `tests/contacts.rs`, `tests/namespace.rs`); the
     page's email step was checked by hand in Chromium.
   - RS256/EdDSA ID tokens, userinfo, rotating refresh tokens that die with the device,
@@ -382,9 +384,9 @@
 - **Email-first SSO to an org's identity provider.** The email step finds Kith accounts
   only. Sending `@acme.com` to Acme's Okta or Entra (a route from a domain the org holds
   to an upstream provider), providers an org adds at runtime with the operator's
-  approval, and accounts created on a first sign-in through one are the next steps. The
-  passkey prompt after the email step is not narrowed to that account
-  (`allowCredentials`), because the hub keeps no credential ids.
+  approval, and accounts created on a first sign-in through one are the next steps. A
+  passkey the hub has not seen yet (one joined from a terminal, before its first sign-in)
+  is not in the narrowed prompt; the page then asks again with every passkey.
 - **OIDC gaps.** No PAR, no user-facing page to withdraw consent (the admin API
   can), and no open registration. Logout notices are best effort and only sent on
   RP-initiated logout or from the admin API. The consent page is tested in Chrome;

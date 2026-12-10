@@ -105,8 +105,12 @@ for (const u of D.upstreams || []) {
 
 // Email first (spec 7.4): find the account an address names, then sign in to it. The
 // app may have named it already, with login_hint.
-function found(did) {
+// The passkeys the hub has seen this account use: the browser then offers only those.
+let allow = [];
+function found(did, credentials) {
   $("did").value = did;
+  allow = [];
+  for (const id of credentials || []) { try { allow.push({ type: "public-key", id: b64uDecode(id) }); } catch {} }
   $("identify").className = "secondary";
   $("passkey").className = "primary";
   status("Found your account. Continue with your passkey.", "ok");
@@ -119,7 +123,7 @@ $("identify-form").onsubmit = async (e) => {
   busy(true);
   try {
     const r = await postJSON("/oauth/login/identify", { request_id: D.request_id, identifier });
-    if (r.ok) found(r.body.did);
+    if (r.ok) found(r.body.did, r.body.credentials);
     else if (r.status === 404) status("No {{BRAND}} account goes by " + identifier + ". Use a passkey or another way to sign in" + (D.signup ? ", or create an account." : "."), "error");
     else status(r.body.error_description || "Couldn't look that up. Try again.", "error");
   } catch {
@@ -130,7 +134,7 @@ $("identify-form").onsubmit = async (e) => {
 };
 if (D.hint) {
   $("identifier").value = D.hint.identifier;
-  if (D.hint.did) found(D.hint.did);
+  if (D.hint.did) found(D.hint.did, D.hint.credentials);
 }
 // When the page already knows who is signing in, there is nothing to look up.
 function noIdentify() {
@@ -214,7 +218,7 @@ $("passkey").onclick = async () => {
   busy(true);
   try {
     const cred = await navigator.credentials.get({
-      publicKey: { challenge: await sha256(challenge.message), rpId: D.rp_id, userVerification: "preferred", allowCredentials: [] },
+      publicKey: { challenge: await sha256(challenge.message), rpId: D.rp_id, userVerification: "preferred", allowCredentials: allow },
     });
     const r = cred.response;
     if (!r.userHandle || r.userHandle.byteLength === 0) {
@@ -225,12 +229,19 @@ $("passkey").onclick = async () => {
     const did = new TextDecoder().decode(r.userHandle);
     await submit(did, [{
       type: "webauthn",
+      credential_id: b64u(cred.rawId),
       authenticator_data: b64u(r.authenticatorData),
       client_data_json: b64u(r.clientDataJSON),
       signature: b64u(r.signature),
     }]);
   } catch (e) {
-    status(e.name === "NotAllowedError" ? "Passkey sign-in was cancelled." : "Passkey error: " + e.message, "error");
+    if (allow.length) {
+      // Perhaps the passkey is one the hub hasn't seen yet: next time, offer every passkey.
+      allow = [];
+      status("That didn't work. Try again to choose from all the passkeys on this device.", "error");
+    } else {
+      status(e.name === "NotAllowedError" ? "Passkey sign-in was cancelled." : "Passkey error: " + e.message, "error");
+    }
   } finally {
     busy(false);
   }

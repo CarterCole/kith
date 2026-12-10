@@ -36,6 +36,7 @@ createServer(async (req, res) => {
       };
       if (url.searchParams.get("acr")) params.acr_values = `urn:kith:acr:${url.searchParams.get("acr")}`;
       if (url.searchParams.get("prompt")) params.prompt = url.searchParams.get("prompt")!;
+      if (url.searchParams.get("login_hint")) params.login_hint = url.searchParams.get("login_hint")!;
       res.writeHead(302, { location: oidc.buildAuthorizationUrl(config, params).href }).end();
     } else if (url.pathname === "/cb") {
       const tokens = await oidc.authorizationCodeGrant(config, url, { pkceCodeVerifier: s.pkce, expectedState: s.state, expectedNonce: s.nonce, idTokenExpected: true });

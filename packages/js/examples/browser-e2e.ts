@@ -3,6 +3,7 @@
  *   1. `kith passkey enroll` → enrollment page → create + confirm a real passkey
  *   2. Relying party (openid-client) → hub login page → passkey → back, signed in
  *   3. SSO (no login page), prompt=login, acr_values step-up, logout
+ *   4. email first: login_hint and the email box narrow the passkey prompt to the account
  * Env: KITH_HOME, KITH_BIN, KITH_ISSUER, RP (default http://localhost:3000), SHOTS (dir)
  */
 import { spawn } from "node:child_process";
@@ -107,6 +108,26 @@ try {
   await page.goto(`${RP}/login`);
   await page.waitForSelector("#passkey");
   step("logout: hub session cleared, next sign-in shows the login page");
+
+  // 4. Email first: the app names the account, and the prompt offers only its passkeys.
+  await page.goto(`${RP}/login?login_hint=${encodeURIComponent(me.claims.sub)}`);
+  await page.waitForSelector("#passkey");
+  await page.waitForFunction(() => document.getElementById("status")!.textContent!.startsWith("Found your account"));
+  assert.equal(await page.evaluate("allow.length"), 1, "the hub knows the passkey Chrome made");
+  await shot(page, "5-email-first");
+  await page.click("#passkey");
+  await page.waitForURL(`${RP}/`);
+  // Typed into the box instead: the same answer.
+  await page.goto(`${RP}/logout`);
+  await page.waitForURL(`${RP}/`);
+  await page.goto(`${RP}/login`);
+  await page.fill("#identifier", me.claims.sub);
+  await page.click("#identify");
+  await page.waitForFunction(() => document.getElementById("status")!.textContent!.startsWith("Found your account"));
+  assert.equal(await page.evaluate("allow.length"), 1);
+  await page.click("#passkey");
+  await page.waitForURL(`${RP}/`);
+  step("email first: login_hint and the email box found the account, and its one passkey signed in");
 } finally {
   await browser.close();
 }

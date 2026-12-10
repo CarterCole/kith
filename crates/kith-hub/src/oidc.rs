@@ -730,7 +730,11 @@ pub(crate) fn login_page(
         // Signed in already, but not strongly enough: ask only for what is missing.
         "step_up": ar.step_up.as_ref().filter(|_| federated.is_none()).map(|(did, _)| json!({"did": did, "totp": has_totp(h, did)})),
         // The app's `login_hint`, and the identity it names if that is public anyway.
-        "hint": ar.login_hint.as_ref().map(|i| json!({"identifier": i, "did": find_account(h, i)})),
+        "hint": ar.login_hint.as_ref().map(|i| {
+            let did = find_account(h, i);
+            let credentials = did.as_deref().map(|d| h.passkey_credentials(d)).unwrap_or_default();
+            json!({"identifier": i, "did": did, "credentials": credentials})
+        }),
     })))
 }
 
@@ -764,7 +768,8 @@ pub struct IdentifyReq {
 }
 
 /// `POST /oauth/login/identify`: the login page's "email first" step. Answers the identity
-/// the typed address names (see [`find_account`]), or `404` when there is none to tell.
+/// the typed address names (see [`find_account`]) and the credential ids of its passkeys,
+/// for `allowCredentials`, or `404` when there is none to tell.
 pub async fn identify(State(h): State<Arc<Hub>>, ip: ClientIp, Json(req): Json<IdentifyReq>) -> Response {
     if let Err(r) = h.rate_limit("identify", &ip, h.cfg.login_limit) {
         return r;
@@ -773,7 +778,7 @@ pub async fn identify(State(h): State<Arc<Hub>>, ip: ClientIp, Json(req): Json<I
         return ApiError::bad("invalid_request", "this sign-in request expired; go back to the app and try again").into_response();
     }
     match find_account(&h, &req.identifier) {
-        Some(did) => Json(json!({"did": did})).into_response(),
+        Some(did) => Json(json!({"credentials": h.passkey_credentials(&did), "did": did})).into_response(),
         None => ApiError(StatusCode::NOT_FOUND, "not_found".into(), "no account on this hub goes by that address".into(), None).into_response(),
     }
 }

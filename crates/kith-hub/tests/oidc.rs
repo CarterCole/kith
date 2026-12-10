@@ -857,6 +857,8 @@ async fn browser_passkey_enrollment() {
     let page = get(&w.app, &authorize_url("app", APP_CB, &challenge, ""), None).await;
     let r = login_with_passkey(&w, &page, &new_pk).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // The browser said which credential it made, so the email step can ask for it.
+    assert_eq!(w.hub.passkey_credentials(&w.st.did), vec!["cred1".to_string()]);
 }
 
 #[tokio::test]
@@ -3038,4 +3040,53 @@ async fn login_hint_keeps_sso_from_signing_in_someone_else() {
     // Too long to be anyone's address: ignored.
     let page = get(&w.app, &hinted(&"a".repeat(300), ""), None).await;
     assert!(page_data(&page.text())["hint"].is_null());
+}
+
+/// The email step (spec 7.4.1) narrows the passkey prompt to the account it found: the hub
+/// remembers the credential id the browser sent with a passkey that verified, and answers
+/// it while that device is active in the log.
+#[tokio::test]
+async fn the_email_step_narrows_the_passkey_prompt_to_that_account() {
+    let w = world();
+    let (_, challenge) = pkce();
+    let hinted = || authorize_url("app", APP_CB, &challenge, &format!("&login_hint={}", enc(&w.st.did)));
+    let login = |cred: &str, passkey: &LocalSigner| {
+        let (app, did, cred, passkey) = (w.app.clone(), w.st.did.clone(), cred.to_string(), passkey.clone());
+        let url = authorize_url("app", APP_CB, &challenge, "");
+        async move {
+            let page = get(&app, &url, None).await;
+            let d = page_data(&page.text());
+            let mut factor = passkey_factor(&passkey, d["message"].as_str().unwrap(), ORIGIN);
+            factor["credential_id"] = json!(cred);
+            post_json(&app, "/oauth/login", json!({"request_id": d["request_id"], "challenge_id": d["challenge_id"], "did": did, "factors": [factor]})).await
+        }
+    };
+
+    // Nothing known yet: the page asks for any passkey, as before.
+    let d = page_data(&get(&w.app, &hinted(), None).await.text());
+    assert_eq!(d["hint"]["did"], w.st.did);
+    assert_eq!(d["hint"]["credentials"], json!([]));
+
+    // A passkey that does not verify teaches the hub nothing, and neither does a malformed id.
+    assert_eq!(login("ZXZpbA", &LocalSigner::generate(KeyType::P256)).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(login("not an id!", &w.passkey).await.status, StatusCode::OK);
+    assert_eq!(login(&"A".repeat(2000), &w.passkey).await.status, StatusCode::OK);
+    assert!(w.hub.passkey_credentials(&w.st.did).is_empty());
+
+    let r = login("cGhvbmUtY3JlZA", &w.passkey).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let d = page_data(&get(&w.app, &hinted(), None).await.text());
+    assert_eq!(d["hint"]["credentials"], json!(["cGhvbmUtY3JlZA"]));
+    let r = post_json(&w.app, "/oauth/login/identify", json!({"request_id": d["request_id"], "identifier": w.st.did})).await;
+    assert_eq!(r.json(), json!({"did": w.st.did, "credentials": ["cGhvbmUtY3JlZA"]}));
+
+    // Revoking the device in the log takes its credential out of the answer.
+    let mut ev = next_event(&w.st, EventBody::RevokeDevice { device_id: "phone".into(), reason: None });
+    ev.sign(&w.root).unwrap();
+    let mut log = w.log.clone();
+    log.push(ev);
+    w.hub.put_kel(&w.st.did, log).unwrap();
+    assert!(w.hub.passkey_credentials(&w.st.did).is_empty());
+    let d = page_data(&get(&w.app, &hinted(), None).await.text());
+    assert_eq!(d["hint"]["credentials"], json!([]));
 }

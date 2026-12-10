@@ -180,7 +180,7 @@ if (D.signed_in) {
       const res = await postJSON("/whoami", {
         challenge_id: challenge.id,
         did: new TextDecoder().decode(r.userHandle),
-        factors: [{ type: "webauthn", authenticator_data: b64u(r.authenticatorData), client_data_json: b64u(r.clientDataJSON), signature: b64u(r.signature) }],
+        factors: [{ type: "webauthn", credential_id: b64u(cred.rawId), authenticator_data: b64u(r.authenticatorData), client_data_json: b64u(r.clientDataJSON), signature: b64u(r.signature) }],
       });
       if (res.ok) {
         status("Signed in.", "ok");

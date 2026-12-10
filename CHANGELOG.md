@@ -16,6 +16,12 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
   identity is then not reused (`prompt=none` answers `login_required`). WebFinger answers
   for names now include the hub as the OpenID issuer (`http://openid.net/specs/connect/1.0/issuer`),
   so an app that has only `ada@example.com` can find where to send her.
+- **The passkey prompt after the email step offers only that account's passkeys.** The
+  hub remembers the credential id the browser sends with a passkey that verified (on the
+  login, account, phone and join pages), at enrollment and at sign-up, at most 20 per
+  identity, and answers those of devices still active in the log as `credentials` from
+  `/oauth/login/identify` and in the `login_hint` page data. The page uses them for
+  `allowCredentials`, and falls back to every passkey if that prompt fails.
 - **Registering an org** (spec §8.6.2). An identity asks its hub to name it as an org:
   `kith org register --name acme`, run in the org's home, files `POST /v1/org-requests`
   under the org's own sign-in, which proves control. The hub's admin role works a queue:

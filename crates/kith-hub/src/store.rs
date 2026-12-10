@@ -31,6 +31,8 @@ use crate::oidc::{AuthRequest, Client, CodeGrant, RefreshGrant, SsoSession};
 use crate::{read_json, RateLimit};
 
 pub const FILE: &str = "hub.sqlite";
+/// The most passkey credential ids the hub keeps for one identity.
+pub const MAX_CREDENTIALS: i64 = 20;
 /// How long a sign-in request may sit on the login or consent page.
 pub const REQUEST_TTL: i64 = 900;
 
@@ -55,6 +57,7 @@ CREATE INDEX IF NOT EXISTS namespace_names_did ON namespace_names (did);
 CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, window_secs INTEGER NOT NULL, count INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS handles (handle TEXT PRIMARY KEY, did TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_links (alias TEXT PRIMARY KEY, did TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS passkey_credentials (did TEXT NOT NULL, credential_id TEXT NOT NULL, device_id TEXT NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY (did, credential_id));
 CREATE TABLE IF NOT EXISTS work (did TEXT PRIMARY KEY, bits INTEGER NOT NULL, nonce INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS org_drafts (id TEXT PRIMARY KEY, org TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS org_drafts_org ON org_drafts (org);
@@ -756,6 +759,35 @@ impl Store {
     }
 
     // ------------------------------------------------------------ sign-up handles
+
+    /// Remember the credential id a browser gave for one of `did`'s passkey devices
+    /// (spec §7.4.1). Keyed by identity too: the id is the browser's word, so it can only
+    /// ever add to the list of the identity whose passkey just proved itself. At most
+    /// [`MAX_CREDENTIALS`] per identity, the most recently used.
+    pub(crate) fn put_passkey_credential(&self, did: &str, device_id: &str, credential_id: &str, at: i64) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO passkey_credentials (did, credential_id, device_id, last_used) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (did, credential_id) DO UPDATE SET device_id = excluded.device_id, last_used = excluded.last_used",
+                params![did, credential_id, device_id, at],
+            )?;
+            c.execute(
+                "DELETE FROM passkey_credentials WHERE did = ?1 AND credential_id NOT IN
+                 (SELECT credential_id FROM passkey_credentials WHERE did = ?1 ORDER BY last_used DESC LIMIT ?2)",
+                params![did, MAX_CREDENTIALS],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// `(credential_id, device_id)` for `did`, most recently used first.
+    pub(crate) fn passkey_credentials(&self, did: &str) -> anyhow::Result<Vec<(String, String)>> {
+        self.with(|c| {
+            let mut q = c.prepare("SELECT credential_id, device_id FROM passkey_credentials WHERE did = ?1 ORDER BY last_used DESC")?;
+            let rows = q.query_map(params![did], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
 
     /// Remember which identity a passkey created at sign-up (spec §7.11) belongs to.
     /// Its user handle was chosen before the identity existed, so it can't be the DID.

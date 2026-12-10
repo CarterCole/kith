@@ -375,8 +375,10 @@ work sign-in page does. The passkey button stays beside it, so someone with a pa
 this device never has to type anything.
 
 Continue posts `{request_id, identifier}` to `POST /oauth/login/identify`:
-- `200 {did}`: the account the identifier names. The page fills it in for the ways that
-  need a DID (a wallet, an upstream provider) and asks for the passkey.
+- `200 {did, credentials}`: the account the identifier names, and the credential ids of
+  its passkeys (below). The page fills the DID in for the ways that need one (a wallet,
+  an upstream provider) and asks for the passkey with `allowCredentials` set to those
+  ids, so the browser offers only this account's passkeys.
 - `404 not_found`: no account the hub can tell about. The page says so and offers the
   other ways in, and sign-up when the hub has it.
 - `400` when the request is unknown or expired. The endpoint has its own rate limit per
@@ -394,9 +396,30 @@ lookup), so the box tells nobody anything new. A private contact, a name only th
 has given, and a name whose domain went stale all answer `404`, the same as an address
 nobody holds.
 
+**Credential ids.** A passkey's assertion does not sign its credential id, and the log
+does not hold it, so the hub learns it from the browser. Each webauthn factor may carry
+`credential_id`, the credential's `rawId` in base64url, and so may
+`POST /v1/enroll/{id}/key` (§7.7) and `POST /v1/signup/{id}/key` (§7.11).
+- The hub keeps an id only after that passkey has proved itself for that identity: a
+  whole sign-in that succeeded, an enrollment's signature, a sign-up's inception. A sign-in
+  that fails teaches it nothing.
+- It keeps the id under the identity and the device it verified with, so an id the
+  browser made up can only ever add to the list of the identity that signed in. An id
+  that is not 1 to 1364 base64url characters (WebAuthn's 1023 bytes) is ignored, and the
+  sign-in goes ahead.
+- At most 20 per identity, the most recently used. The answer lists only those whose
+  device is a passkey with the `session` capability active in the log now, so revoking
+  the device takes its id out.
+- A credential id is a random value scoped to this hub's RP id, and the hub tells it only
+  for an identity the box could name anyway, as relying parties that ask for a user name
+  first do.
+
+If the narrowed prompt fails (a passkey the hub has not seen yet, on a new device), the
+page asks once more with an empty `allowCredentials`, offering every passkey for the RP.
+
 An app that already knows the address sends it as `login_hint` (§7.3). The page data then
-carries `hint: {identifier, did}` (`did` null when it names nobody), the box is filled in,
-and the page goes straight to the passkey. An app that has only the address finds the
+carries `hint: {identifier, did, credentials}` (`did` null and `credentials` empty when
+it names nobody), the box is filled in, and the page goes straight to the passkey. An app that has only the address finds the
 hub through WebFinger (§7.8.4).
 
 The challenge message is SIWE/CAIP-122-shaped and names the client:
@@ -1132,7 +1155,7 @@ passkey and nothing else. It is off by default: it turns a hub into an open regi
 ```
 Browser  POST /v1/signup                        → {id, handle, rp_id}
          navigator.credentials.create({ user.id = handle, ES256, resident key })
-         POST /v1/signup/{id}/key {key, recovery_key}
+         POST /v1/signup/{id}/key {key, recovery_key, credential_id?}
                                                 → {message}   the inception to sign
          navigator.credentials.get({ challenge = SHA-256(message) })
          POST /v1/signup/{id}/sig {sig}         → {did}
@@ -1502,8 +1525,6 @@ behind "Sign in with your phone" under "Other ways to sign in" on a touch screen
 - Email-first sign-in that sends an org's people to the org's own identity provider
   (home realm discovery: an email domain the org holds, mapped to an upstream provider),
   and accounts created on a first sign-in through it.
-- `allowCredentials` for the passkey once the email step has found the account: the hub
-  does not record credential ids, so the browser still offers every passkey for the RP.
 - `domain_hint`, and `login_hint` forwarded to an upstream provider.
 - Open client registration, and the registration management endpoint (RFC 7592).
 - Admitting applications (§7.2.1, draft): requests at `/v1/client-requests`, the

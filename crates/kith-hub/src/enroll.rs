@@ -205,6 +205,11 @@ pub async fn submit_sig(
     }
     verify_sig(&req.sig, message.as_bytes(), &VerifyOptions::default())
         .map_err(ApiError::unauthorized)?;
+    // The passkey proved itself: remember its credential id for the email step (§7.4.1).
+    // It counts only once the device is active in the published log.
+    if let (Some(c), Some(dev)) = (&e.credential_id, &e.device_id) {
+        h.remember_credential(&e.did, dev, c);
+    }
     e.sig = Some(req.sig);
     put(&h, &id, e.clone());
     Ok(Json(e.json()))
