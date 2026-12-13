@@ -1,4 +1,4 @@
-package com.cartercole.kith
+package com.cartertech.kith
 
 import android.content.Intent
 import android.net.Uri

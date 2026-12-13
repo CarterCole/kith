@@ -1,4 +1,4 @@
-package com.cartercole.kith
+package com.cartertech.kith
 
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.delay

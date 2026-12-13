@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.cartercole.kith"
+    namespace = "com.cartertech.kith"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.cartercole.kith"
+        applicationId = "com.cartertech.kith"
         // A key that needs a strong biometric for every signature
         // (setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG)) needs Android 11.
         minSdk = 30

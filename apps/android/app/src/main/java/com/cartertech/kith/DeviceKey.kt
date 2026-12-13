@@ -1,4 +1,4 @@
-package com.cartercole.kith
+package com.cartertech.kith
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo

@@ -1,4 +1,4 @@
-package com.cartercole.kith
+package com.cartertech.kith
 
 import java.io.IOException
 import java.net.HttpURLConnection
