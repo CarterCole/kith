@@ -61,6 +61,11 @@ fn device(id: &str, key: &LocalSigner, kind: DeviceKind, caps: &[&str]) -> Devic
 /// An identity with a laptop that may link aliases, a tablet that may only sign in,
 /// and a passkey for the browser.
 fn person(hub: &Hub) -> Person {
+    person_with(hub, &["session"])
+}
+
+/// The same, with the passkey's capabilities chosen.
+fn person_with(hub: &Hub, passkey_caps: &[&str]) -> Person {
     let root = LocalSigner::generate(KeyType::Ed25519);
     let laptop = LocalSigner::generate(KeyType::Ed25519);
     let tablet = LocalSigner::generate(KeyType::Ed25519);
@@ -72,7 +77,7 @@ fn person(hub: &Hub) -> Person {
         vec![
             device("laptop", &laptop, DeviceKind::Software, &["session", "alias"]),
             device("tablet", &tablet, DeviceKind::Software, &["session"]),
-            device("phone", &passkey, DeviceKind::Passkey, &["session"]),
+            device("phone", &passkey, DeviceKind::Passkey, passkey_caps),
         ],
     );
     inc.sign(&root).unwrap();
@@ -446,14 +451,14 @@ async fn whoever_proves_control_last_holds_the_address() {
 
 #[tokio::test]
 async fn a_stale_contact_is_kept_but_not_attested_until_checked_again() {
-    let w = world_with(|c| c.contacts.email_max_age = 1);
+    let w = world_with(|c| c.contacts.email_max_age = 2); // whole seconds: 1 could lapse between verifying and the first lookup
     let ada = person(&w.hub);
     let auth = bearer(&w, &ada, "laptop").await;
     let first = verify_contact(&w, &auth, ADA_MAIL).await;
     call(&w.app, "PUT", "/v1/contacts/public", Some(&auth), Some(json!({"address": ADA_MAIL, "public": true}))).await;
     assert_eq!(lookup(&w, ADA_MAIL).await.status, StatusCode::OK);
 
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3100)).await;
     let c = list(&w, &auth).await;
     assert_eq!((c[0]["fresh"].as_bool(), c[0]["public"].as_bool()), (Some(false), Some(true)), "kept, still marked public");
     assert_eq!(lookup(&w, ADA_MAIL).await.status, StatusCode::NOT_FOUND, "stale: not looked up");
@@ -564,4 +569,102 @@ async fn a_published_email_finds_the_account_on_the_login_page() {
     // Withdrawn: gone again.
     call(&w.app, "PUT", "/v1/contacts/public", Some(&laptop), Some(json!({"address": ADA_MAIL, "public": false}))).await;
     assert!(hinted_page(&w, "ada@example.com").await["hint"]["did"].is_null());
+}
+
+/// The hub session cookie of a passkey sign-in, as the account page has it.
+async fn session_cookie(w: &World, p: &Person) -> String {
+    let url = format!("/oauth/authorize?response_type=code&client_id=app&redirect_uri={}&scope=openid&state=s&nonce=n&code_challenge=abc&code_challenge_method=S256", enc(APP_CB));
+    let d = page_data(&call(&w.app, "GET", &url, None, None).await.text());
+    let (data, sig) = webauthn::soft_assert(&p.passkey.secret, "localhost", ORIGIN, &sha256(d["message"].as_str().unwrap().as_bytes()), true, 1).unwrap();
+    let factor = json!({"type": "webauthn", "authenticator_data": data.authenticator_data, "client_data_json": data.client_data_json, "signature": b64u(sig)});
+    let r = call(&w.app, "POST", "/oauth/login", None, Some(json!({"request_id": d["request_id"], "challenge_id": d["challenge_id"], "did": p.st.did, "factors": [factor]}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    r.cookie.expect("a session cookie")
+}
+
+/// A request from the account page: the hub session, and the hub's own Origin unless
+/// `origin` says otherwise.
+async fn from_page(w: &World, method: &str, uri: &str, cookie: &str, origin: Option<&str>, body: Option<Value>) -> Resp {
+    let mut b = Request::builder().method(method).uri(uri).header(header::COOKIE, cookie).extension(ConnectInfo(SocketAddr::new("10.0.0.1".parse().unwrap(), 4000)));
+    if let Some(o) = origin {
+        b = b.header(header::ORIGIN, o);
+    }
+    let body = match body {
+        Some(v) => {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let r = w.app.clone().oneshot(b.body(body).unwrap()).await.unwrap();
+    let status = r.status();
+    Resp { status, cookie: None, body: r.into_body().collect().await.unwrap().to_bytes().to_vec() }
+}
+
+/// The account page adds and verifies an email with the hub session alone, no CLI
+/// (spec 7.8.2): the same routes, the same checks, and the same release to apps.
+#[tokio::test]
+async fn the_account_page_adds_verifies_and_publishes_an_email_with_the_hub_session() {
+    let w = world();
+    let ada = person_with(&w.hub, &["session", "alias"]);
+    let cookie = session_cookie(&w, &ada).await;
+    let page = |method: &'static str, uri: &'static str, body: Option<Value>| {
+        let (w, cookie) = (&w, cookie.clone());
+        async move { from_page(w, method, uri, &cookie, Some(ISSUER), body).await }
+    };
+
+    let r = page("POST", "/v1/contacts", Some(json!({"address": "Ada@Example.com"}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(sent_to(&w, ADA_MAIL).len(), 1);
+    let r = page("POST", "/v1/contacts/confirm", Some(json!({"address": ADA_MAIL, "code": "000000"}))).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "a wrong code: {}", r.text());
+    let r = page("POST", "/v1/contacts/confirm", Some(json!({"address": ADA_MAIL, "code": last_code(&w, ADA_MAIL)}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let listed = from_page(&w, "GET", "/v1/contacts", &cookie, None, None).await;
+    assert_eq!(listed.status, StatusCode::OK, "reading needs no Origin: {}", listed.text());
+    assert_eq!(listed.json()["contacts"][0]["address"], ADA_MAIL);
+
+    // The account page shows it, and apps that ask for email get it in the ID token.
+    let whoami = from_page(&w, "GET", "/whoami", &cookie, None, None).await;
+    let d = page_data(&whoami.text());
+    assert_eq!(d["email"], "ada@example.com");
+    assert_eq!(d["contacts"][0]["address"], ADA_MAIL);
+    assert_eq!(d["contacts"][0]["public"], false);
+    let t = sign_in(&w, &ada, "openid email").await;
+    assert_eq!((id_claims(&t)["email"].as_str(), id_claims(&t)["email_verified"].as_bool()), (Some("ada@example.com"), Some(true)));
+
+    // Publishing: the passkey has the alias cap, so the page may; the box then finds her.
+    let r = page("PUT", "/v1/contacts/public", Some(json!({"address": ADA_MAIL, "public": true}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(lookup(&w, ADA_MAIL).await.json()["did"], ada.st.did);
+
+    let r = page("DELETE", "/v1/contacts", Some(json!({"address": ADA_MAIL}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(lookup(&w, ADA_MAIL).await.status, StatusCode::NOT_FOUND);
+}
+
+/// A change made with the session cookie must come from the hub's own pages: the cookie
+/// is SameSite=Lax, which other hosts on the same site can still send. And publishing
+/// still takes a device with the alias cap.
+#[tokio::test]
+async fn the_session_only_changes_contacts_from_the_hubs_own_pages() {
+    let w = world();
+    let ada = person(&w.hub);
+    let cookie = session_cookie(&w, &ada).await;
+    let body = || Some(json!({"address": ADA_MAIL}));
+    for origin in [None, Some("https://evil.example"), Some("http://localhost:7777.evil.example")] {
+        let r = from_page(&w, "POST", "/v1/contacts", &cookie, origin, body()).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{origin:?}: {}", r.text());
+    }
+    assert!(sent_to(&w, ADA_MAIL).is_empty());
+    // No session and no token: not signed in.
+    let r = call(&w.app, "POST", "/v1/contacts", None, body()).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    // This passkey may sign in but not link aliases, so it may not publish.
+    let r = from_page(&w, "POST", "/v1/contacts", &cookie, Some(ISSUER), body()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    from_page(&w, "POST", "/v1/contacts/confirm", &cookie, Some(ISSUER), Some(json!({"address": ADA_MAIL, "code": last_code(&w, ADA_MAIL)}))).await;
+    let r = from_page(&w, "PUT", "/v1/contacts/public", &cookie, Some(ISSUER), Some(json!({"address": ADA_MAIL, "public": true}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
 }

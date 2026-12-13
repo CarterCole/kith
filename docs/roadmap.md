@@ -381,6 +381,11 @@
     RSA code is a start.
   - Key purposes (`use`, `alg`) on device keys, and `keyAgreement` in the DID document.
     Specified as a draft ([spec §1.3.2](../spec/01-identity.md)), not implemented.
+- **Contacts from the browser.** The account page adds, verifies, publishes and removes
+  an email with the hub session; phone numbers are still CLI only.
+- **Windows.** The release has a Windows .zip and CI builds the CLI there, but keys are
+  plain files (no Windows Hello or credential-store backend), and only the core
+  library's tests run on Windows; the CLI and hub tests assume a Unix shell.
 - **Email-first SSO to an org's identity provider.** The email step finds Kith accounts
   only. Sending `@acme.com` to Acme's Okta or Entra (a route from a domain the org holds
   to an upstream provider), providers an org adds at runtime with the operator's

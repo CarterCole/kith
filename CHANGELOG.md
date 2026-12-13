@@ -4,6 +4,24 @@ Kith is a draft. The format will change until v1, so entries record what changed
 behaviour, not a promise about compatibility. Versions follow the workspace version in
 `Cargo.toml`.
 
+## Unreleased
+
+### Added
+
+- **Email from the account page** (spec §7.8.2, §7.11). `/whoami` adds and verifies an
+  email address with a code, removes it, checks a stale one again, and, from a device
+  with the `alias` cap, publishes it so the email step on the login page finds the
+  account. The contact routes (`/v1/contacts…`) now take the hub session when there is no
+  bearer token; a change made that way must carry the hub's own `Origin`. Apps granted
+  the `email` scope get the address in the ID token as before.
+
+- **Windows.** Each release has `kith-<version>-x86_64-pc-windows-msvc.zip` with
+  `kith.exe`; the README shows how to install it from PowerShell. The CLI keeps its home
+  in `%USERPROFILE%\.kith` when `HOME` is not set, opens links with the URL protocol
+  handler, and names a joined Windows computer `windows`. Keys are stored as files: there
+  is no Windows keychain backend yet. CI builds the CLI on Windows, runs clippy and the
+  core library's tests there.
+
 ## 0.7.0 (2026-12-10)
 
 ### Added

@@ -254,7 +254,7 @@ pub async fn withdraw(State(h): State<Arc<Hub>>, headers: HeaderMap, Path(id): P
 // ------------------------------------------------------------------ the operator's side
 
 /// The hub's own origin, `scheme://host[:port]`, from its issuer URL.
-fn issuer_origin(issuer: &str) -> &str {
+pub(crate) fn issuer_origin(issuer: &str) -> &str {
     match issuer.split_once("://") {
         Some((scheme, rest)) => {
             let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());

@@ -5,7 +5,9 @@
 //! with no app involved. Signed in, it shows the identity, its devices, how this
 //! session signed in, and what the hub keeps about the identity (a verified email,
 //! linked provider accounts, work). A session that rests on a device can set up an
-//! authenticator app there (`POST /v1/account/totp`, then `/v1/account/totp/confirm`).
+//! authenticator app there (`POST /v1/account/totp`, then `/v1/account/totp/confirm`),
+//! and add, verify, publish and remove an email address with the contact routes
+//! (`/v1/contacts`, spec §7.8.2), which take the session as well as a bearer token.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use kith_core::kel::KeyState;
 use kith_core::util::{now, random_id};
 
 use crate::oidc::{self, cookie, SsoSession, SESSION_COOKIE};
+use crate::contacts::{self, Kind};
 use crate::{pages, qr, ApiError, ApiResult, ClientIp, Factor, Hub};
 
 /// The hub session behind this request's cookie, and its identity, while it holds.
@@ -78,6 +81,11 @@ pub async fn page(State(h): State<Arc<Hub>>, headers: HeaderMap) -> Response {
             "expires": s.expires,
             "via": a.alias,
         },
+        // Verified emails and phone numbers, for the page's contacts section (§7.8.2).
+        "contacts": h.store.contacts_of(&st.did).unwrap_or_default().iter().filter(|c| Kind::of(&c.address) != Kind::Domain).map(|c| contacts::view(&h, c)).collect::<Vec<_>>(),
+        "sends_email": h.cfg.contacts.sends(Kind::Email),
+        // Publishing takes what linking an alias takes: a device with the alias cap.
+        "may_publish": a.dev.as_deref().and_then(|d| st.device(d)).is_some_and(|d| d.has_cap("alias")),
         "email": h.store.contacts_of(&st.did).ok().and_then(|cs| cs.into_iter().find(|c| c.address.starts_with("mailto:")).map(|c| c.address.trim_start_matches("mailto:").to_string())),
         "work": h.store.work_for(&st.did).ok().flatten().map_or(0, |(bits, _)| bits),
         "linked": linked,
