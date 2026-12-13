@@ -762,7 +762,12 @@ A number without its `+` country code is refused, not guessed at. A hub MAY limi
 phone numbers to some prefixes (`phone_prefixes`, e.g. `+1`), which is the cheapest
 defence against SMS pumping fraud.
 
-**Proving control.** All of these take a hub bearer token (`aud` = issuer):
+**Proving control.** All of these take a hub bearer token (`aud` = issuer), or the hub
+session of the account page (§7.11) when there is no `Authorization` header. A change
+made with the session (every request below but `GET`) MUST carry the hub's own
+`Origin`, or it is 403: the session cookie is `SameSite=Lax`, which other hosts on the
+same registrable domain still send. The session acts with the device it signed in with,
+so publishing from the page needs that device to have the `alias` cap, as with a token.
 
 | Request | Effect |
 |---------|--------|
@@ -826,8 +831,8 @@ profile, instance role).
 Not yet implemented:
 - `kith resolve` following public contacts. Today a resolver asks the hub's lookup
   itself.
-- An app asking the hub to check a contact again during sign-in, and verification from
-  the browser (CLI only today).
+- An app asking the hub to check a contact again during sign-in. Phone numbers from the
+  account page (the routes take them; the page asks only for email).
 - Voice calls, and delivery receipts.
 
 ### 7.8.3 Verified domains (TXT, CNAME or HTML file)
@@ -1197,6 +1202,15 @@ without `--signup`.
   session's assurance level and expiry, and what the hub keeps about the identity: a
   verified email, provider accounts linked to it, its work (§7.12), and whether it has
   an authenticator app. It never shows the handle. "Sign out" is `GET /oauth/logout`.
+- **Email.** Signed in, the page adds and verifies an email address with the contact
+  routes of §7.8.2 and the hub session, no CLI: an address, "Send a code", the code,
+  "Verify". Each verified address shows when it was verified, "Remove", and, when the
+  session's device has the `alias` cap, "Let people find me by this email when they sign
+  in" (publishing it, which the email step of §7.4.1 then finds). A stale one offers
+  "Check it again". Apps that are granted the `email` scope get the address in the ID
+  token's `email` claim with `email_verified: true`. The page data carries `contacts`
+  (the email and phone contacts, as `GET /v1/contacts` lists them), `sends_email`
+  (whether this hub can send a code) and `may_publish`.
 - **Authenticator app.** Signed in, the page can set one up, with the hub session as
   the credential and no CLI:
   - `POST /v1/account/totp` returns `{secret, otpauth_uri, qr}`, as

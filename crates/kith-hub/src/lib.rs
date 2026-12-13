@@ -32,7 +32,7 @@
 //! | `POST /v1/totp/enroll`, `/v1/totp/confirm`| TOTP factor (bearer)                            |
 //! | `DELETE /v1/totp`                         | forget the authenticator: a current code, or an AAL 2 sign-in |
 //! | `POST /v1/cosigner`, `/v1/cosign`         | TOTP-gated co-signer                            |
-//! | `POST, GET, DELETE /v1/contacts`, `POST /v1/contacts/confirm`, `PUT /v1/contacts/public` | verified email and phone contacts (bearer; see [`contacts`]) |
+//! | `POST, GET, DELETE /v1/contacts`, `POST /v1/contacts/confirm`, `PUT /v1/contacts/public` | verified email and phone contacts (bearer, or the account page's session; see [`contacts`]) |
 //! | `GET  /v1/contacts/lookup`                | who holds a published contact, signed           |
 //! | `POST /v1/domains`, `POST /v1/domains/verify` | what to publish, and proving a domain by TXT, CNAME or HTML file (bearer; see [`domains`]) |
 //! | `GET  /v1/domains/attest`                 | witness any DID's proof of a domain, signed (no token) |

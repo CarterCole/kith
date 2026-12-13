@@ -18,12 +18,16 @@
 //! | `PUT  /v1/contacts/public`        | publish or withdraw one (bearer, `alias` cap) |
 //! | `DELETE /v1/contacts`             | forget one (bearer)                          |
 //! | `GET  /v1/contacts/lookup`        | a published contact's holder, signed (no token) |
+//!
+//! The account page (`/whoami`) calls the same routes with the hub session instead of a
+//! bearer token. A change made that way must carry the hub's own `Origin`: the session
+//! cookie is `SameSite=Lax`, which other hosts on the same registrable domain still send.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::Json;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -318,7 +322,7 @@ impl ContactConfig {
     }
 
     /// Whether this hub can send to `kind` at all.
-    fn sends(&self, kind: Kind) -> bool {
+    pub(crate) fn sends(&self, kind: Kind) -> bool {
         match &self.delivery {
             Delivery::None => false,
             Delivery::Outbox(_) => true,
@@ -351,9 +355,24 @@ pub struct AddressReq {
     address: String,
 }
 
+/// Who is calling: a hub bearer token, or else the hub session of the account page. A
+/// change (`write`) made with the session must come from the hub's own pages.
+fn caller(h: &Hub, headers: &HeaderMap, write: bool) -> ApiResult<AccessClaims> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return h.bearer(headers);
+    }
+    let Some((s, _)) = crate::account::current(h, headers) else {
+        return Err(ApiError::unauthorized("missing bearer token or hub session"));
+    };
+    if write && headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(crate::orgreq::issuer_origin(&h.cfg.issuer)) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "forbidden".into(), "a change made with the hub session must come from the hub's own pages".into(), None));
+    }
+    h.access_claims(&s.authn, &h.cfg.issuer, None)
+}
+
 /// `POST /v1/contacts`: send a code to an address.
 pub async fn request_code(State(h): State<Arc<Hub>>, ip: ClientIp, headers: HeaderMap, Json(req): Json<AddressReq>) -> ApiResult<Json<Value>> {
-    let c = h.bearer(&headers)?;
+    let c = caller(&h, &headers, true)?;
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
     let kind = Kind::of(&address);
     if kind == Kind::Domain {
@@ -390,7 +409,7 @@ pub struct ConfirmReq {
 
 /// `POST /v1/contacts/confirm`: the code that was sent proves control.
 pub async fn confirm(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req): Json<ConfirmReq>) -> ApiResult<Json<Value>> {
-    let c = h.bearer(&headers)?;
+    let c = caller(&h, &headers, true)?;
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
     let rec = h.store.confirm_contact(&c.sub, &address, req.code.trim(), now())?.ok_or_else(|| ApiError::unauthorized("wrong, expired or used code; ask for a new one"))?;
     Ok(Json(view(&h, &rec)))
@@ -398,7 +417,7 @@ pub async fn confirm(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req): J
 
 /// `GET /v1/contacts`: the caller's contacts, fresh or not.
 pub async fn list(State(h): State<Arc<Hub>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    let c = h.bearer(&headers)?;
+    let c = caller(&h, &headers, false)?;
     let contacts: Vec<Value> = h.store.contacts_of(&c.sub)?.iter().map(|r| view(&h, r)).collect();
     Ok(Json(json!({"contacts": contacts})))
 }
@@ -413,7 +432,7 @@ pub struct PublicReq {
 /// the address for everyone, so it takes what linking an alias takes: a device with
 /// the `alias` cap, or a manage key.
 pub async fn set_public(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req): Json<PublicReq>) -> ApiResult<Json<Value>> {
-    let c = h.bearer(&headers)?;
+    let c = caller(&h, &headers, true)?;
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
     let rec = h.store.contacts_of(&c.sub)?.into_iter().find(|r| r.address == address).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "not_found".into(), "no such verified contact".into(), None))?;
     if req.public {
@@ -436,7 +455,7 @@ pub async fn set_public(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req)
 
 /// `DELETE /v1/contacts`: forget a contact.
 pub async fn remove(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req): Json<AddressReq>) -> ApiResult<Json<Value>> {
-    let c = h.bearer(&headers)?;
+    let c = caller(&h, &headers, true)?;
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
     Ok(Json(json!({"removed": h.store.delete_contact(&c.sub, &address)?})))
 }
