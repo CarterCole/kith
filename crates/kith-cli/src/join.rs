@@ -39,12 +39,7 @@ pub(super) struct ManageSet {
 const JOIN_TTL: i64 = 900;
 
 fn open_in_browser(url: &str) {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(opener).arg(url).status();
+    let _ = crate::browser_command(url).status();
 }
 
 /// The link, and a QR code of it for a phone, on stderr.
@@ -164,6 +159,8 @@ pub(super) fn join(home: &mut Home, o: JoinOpts) -> Result<()> {
     let name = o.name.unwrap_or_else(|| {
         if cfg!(target_os = "macos") {
             "mac".into()
+        } else if cfg!(windows) {
+            "windows".into()
         } else {
             "computer".into()
         }

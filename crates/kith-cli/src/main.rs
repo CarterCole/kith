@@ -7,6 +7,23 @@
 //! offline.
 
 mod agent;
+
+/// The command that opens `url` in the default browser: `open` on a Mac, the URL
+/// protocol handler on Windows (which, unlike `cmd /c start`, takes `&` in a URL as
+/// it is), and `xdg-open` elsewhere.
+pub(crate) fn browser_command(url: &str) -> std::process::Command {
+    let mut c = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    c.arg(url);
+    c
+}
 mod bundle;
 mod join;
 mod keystore;
@@ -1471,7 +1488,9 @@ fn command_name(m: &clap::ArgMatches) -> String {
 
 fn run(cli: Cli) -> Result<()> {
     let dir = cli.home.clone().unwrap_or_else(|| {
-        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".kith")
+        // Windows has USERPROFILE, and HOME only under a Unix-like shell.
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        home.map(PathBuf::from).unwrap_or_else(|| ".".into()).join(".kith")
     });
 
     if let Cmd::Hub(HubCmd::Serve {
@@ -2371,8 +2390,7 @@ fn run(cli: Cli) -> Result<()> {
                 eprintln!("open {url} in a browser to create the passkey (link valid for 10 minutes)");
             }
             if !no_open && !qr {
-                let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-                let _ = std::process::Command::new(opener).arg(&url).status();
+                let _ = browser_command(&url).status();
             }
             let poll = |want: &str| -> Result<Value> {
                 let deadline = now() + 600;

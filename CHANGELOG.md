@@ -4,6 +4,17 @@ Kith is a draft. The format will change until v1, so entries record what changed
 behaviour, not a promise about compatibility. Versions follow the workspace version in
 `Cargo.toml`.
 
+## Unreleased
+
+### Added
+
+- **Windows.** Each release has `kith-<version>-x86_64-pc-windows-msvc.zip` with
+  `kith.exe`; the README shows how to install it from PowerShell. The CLI keeps its home
+  in `%USERPROFILE%\.kith` when `HOME` is not set, opens links with the URL protocol
+  handler, and names a joined Windows computer `windows`. Keys are stored as files: there
+  is no Windows keychain backend yet. CI builds the CLI on Windows, runs clippy and the
+  core library's tests there.
+
 ## 0.7.0 (2026-12-10)
 
 ### Added

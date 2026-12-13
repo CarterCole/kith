@@ -73,8 +73,24 @@ sudo curl -fsSLo /etc/apt/sources.list.d/cartercole.sources https://apt.carterco
 sudo apt update && sudo apt install kith
 ```
 
-Each release also carries the .deb files, and archives for macOS and Linux on ARM64 and
-x86-64. To build it yourself you need a recent stable Rust:
+On Windows 10 or 11, in PowerShell: download the latest release's .zip and put
+`kith.exe` in your user's programs folder. The last line adds that folder to your PATH
+once; open a new terminal after it.
+
+```powershell
+$a = (Invoke-RestMethod https://api.github.com/repos/CarterCole/kith/releases/latest).assets | Where-Object name -like '*windows-msvc.zip'
+Invoke-WebRequest $a.browser_download_url -OutFile $env:TEMP\kith.zip
+Expand-Archive $env:TEMP\kith.zip $env:TEMP\kith -Force
+$dir = "$env:LOCALAPPDATA\Programs\kith"; New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item $env:TEMP\kith\*\kith.exe $dir -Force
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$dir", 'User')
+```
+
+Windows has no keychain backend yet: keys are kept in `%USERPROFILE%\.kith` as files,
+as on Linux without a TPM. Commands are the same as everywhere else.
+
+Each release also carries the .deb files, archives for macOS and Linux on ARM64 and
+x86-64, and a .zip for Windows on x86-64. To build it yourself you need a recent stable Rust:
 `cargo install --path crates/kith-cli`.
 
 ## Try it

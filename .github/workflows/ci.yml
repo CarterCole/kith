@@ -49,6 +49,29 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked ${{ matrix.test_args }}
 
+  # Windows: the CLI (and the hub inside it) builds and passes clippy, and the core
+  # library's tests pass. The CLI's and hub's own tests assume a Unix shell and file
+  # modes, so they run on Linux and macOS only.
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Clippy, with warnings as errors
+        run: cargo clippy -p kith-cli --locked -- -D warnings
+      - name: Core tests
+        run: cargo test -p kith-core --locked
+      - name: The binary runs
+        run: |
+          cargo build -p kith-cli --locked
+          ./target/debug/kith.exe --version
+
   js:
     runs-on: ubuntu-latest
     defaults:

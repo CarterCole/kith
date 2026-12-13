@@ -471,12 +471,7 @@ async fn edit(
         "Ctrl-C stops it. Saving writes the file; review it with git diff, then commit and deploy."
     );
     if !no_open {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        let _ = std::process::Command::new(opener).arg(&url).spawn();
+        let _ = crate::browser_command(&url).spawn();
     }
     axum::serve(listener, router(editor)).await?;
     Ok(())
