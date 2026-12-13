@@ -32,3 +32,5 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
+        # build-rust.sh makes an Apple Silicon simulator library only.
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
