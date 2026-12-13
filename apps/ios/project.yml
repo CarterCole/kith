@@ -1,0 +1,34 @@
+# XcodeGen spec: `xcodegen` in apps/ios makes Kith.xcodeproj (see README.md).
+name: Kith
+options:
+  bundleIdPrefix: com.cartercole
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  KithMobile:
+    path: KithMobile
+targets:
+  Kith:
+    type: application
+    platform: iOS
+    sources: [Kith]
+    dependencies:
+      - package: KithMobile
+    info:
+      path: Kith/Info.plist
+      properties:
+        CFBundleDisplayName: Kith
+        CFBundleShortVersionString: "0.8.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSFaceIDUsageDescription: Kith asks for Face ID before your device key signs anything.
+        NSCameraUsageDescription: Kith scans the QR code a computer shows to sign it in.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cartercole.kith
+        DEVELOPMENT_TEAM: ${KITH_TEAM_ID}
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
