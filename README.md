@@ -121,6 +121,7 @@ kith device add --name build-bot --kind agent --out bot.json   # a non-human key
 kith agent key --out child.key               # a swarm: each child process makes its own key (prints the public half)…
 kith --home bot agent certify --key "$PUB" --label worker-7   # …the agent device signs a grant naming it and a label: no key log event
 kith agent login --key child.key --grant "$GRANT" --hub https://hub.example   # …and the child signs in; its token has inst: worker-7
+kith agent sign --key child.key --grant "$GRANT" --context zeroflip/msg   # …and signs with its key; its token is bound to that key
 kith device join --hub https://hub.example   # join an identity made in the browser: approve this machine there
                                              # (phones join by the QR code on the hub's account page)
 kith manage set 2 passkey mac phone --recovery-key kith-recovery-key.json   # who approves new devices
@@ -128,6 +129,8 @@ kith device approve <link>                   # approve with the manage keys here
 kith login --aud api://invoices --totp 123456
 kith login --aud api://invoices --role break-glass   # an assumable role, for its max_age
 curl -H "authorization: Bearer $(kith token --aud api://invoices)" https://api.example/graphql …
+printf '%s' "$CMD" | kith sign --session --context zeroflip/msg   # kith-sign/v1, by the session key: prints x, sig, grant
+kith token zeroflip --bound                  # a token whose cnf.jkt names that same session key
 kith alias new gaming && kith alias prove gaming --aud https://shop.example
 kith delegate --to did:kith:… --action 'Query.*'
 kith rotate --revoke-devices                 # recovery keys (or paper key + TOTP co-signer)
@@ -280,9 +283,9 @@ permit(principal in Role::"billing-reader", action == Action::"Document.read", r
 | Path | What |
 |------|------|
 | `spec/` | Normative spec and [conformance vectors](spec/test-vectors/) |
-| `crates/kith-core` | Keys, WebAuthn, signer policies, KEL, aliases, JWS, sessions, agent instances and delegation, access tokens, TOTP, Cedar authz, bundle file checks, verified-domain proofs, vault, policy DAG, revocations, beacons (drand, NIST 2.0), OpenTimestamps |
+| `crates/kith-core` | Keys, WebAuthn, signer policies, KEL, aliases, JWS, sessions, agent instances and delegation, access tokens and their session-key binding, framed signatures (`kith-sign/v1`), TOTP, Cedar authz, bundle file checks, verified-domain proofs, vault, policy DAG, revocations, beacons (drand, NIST 2.0), OpenTimestamps |
 | `crates/kith-hub` | Reference hub: KEL registry, challenge login, token exchange, TOTP, co-signer, verified email, phone and domain contacts (TXT, CNAME or HTML-file proof, witnessed by any hub), OpenID Connect provider with email-first or passkey login (or a phone's passkey, by QR code), step-up and enrollment pages, an account page that sets up an authenticator app, public profile and `whoami` views, names in a verified domain with WebFinger, org pages with policy drafts for the org's keys to sign, org registration through an operator's queue, SQLite state store, rate limits, admin API, block store and IPFS-gateway route, revocation feeds and heartbeats |
-| `crates/kith-cli` | `kith` binary, including the local bundle editor (`kith bundle edit`) and `kith agent` for instances of an agent device |
+| `crates/kith-cli` | `kith` binary, including the local bundle editor (`kith bundle edit`), `kith agent` for instances of an agent device, and `kith sign` with `kith token --bound` for messages signed by a session key |
 | `packages/js` | `@kith/auth`: verifier, Cedar engine (wasm), GraphQL middleware, browser client, policy DAG slices, revocation follower, beacon verifiers |
 | `packages/python` | `kith-auth`: verifier, Cedar engine (cedarpy), graphql-core middleware |
 | `examples/` | Shared policy bundle, GraphQL schema and data used by every example and test |
