@@ -3090,3 +3090,147 @@ async fn the_email_step_narrows_the_passkey_prompt_to_that_account() {
     let d = page_data(&get(&w.app, &hinted(), None).await.text());
     assert_eq!(d["hint"]["credentials"], json!([]));
 }
+
+/// A client that reads its own claim, such as DigitalOcean's `team_role`, gets it from
+/// the client's `claims` in clients.json: renamed, its values mapped, one value picked.
+#[tokio::test]
+async fn per_client_claims_rename_and_map_roles() {
+    // Ada signs in with her passkey: roles ["admin"], groups ["staff", "strong"].
+    let client: Client = serde_json::from_value(json!({
+        "client_id": "do",
+        "redirect_uris": [APP_CB],
+        "consent": "implied",
+        "claims": {
+            // First match wins: the most powerful role first.
+            "team_role": {
+                "source": "roles",
+                "values": [
+                    {"when": "owner", "value": "Owner"},
+                    {"when": "admin", "value": "Modifier"},
+                    {"when": "billing", "value": "Biller"}
+                ],
+                "default": "Member"
+            },
+            // A plain rename: every group, as a list.
+            "do_groups": {"source": "groups", "multiple": true},
+            // Every match, mapped, in the order of `values`.
+            "tiers": {
+                "source": "groups",
+                "multiple": true,
+                "values": [
+                    {"when": "strong", "value": "gold"},
+                    {"when": "nobody", "value": "silver"},
+                    {"when": "staff", "value": "bronze"}
+                ]
+            },
+            // No match: the default.
+            "fallback": {
+                "source": "roles",
+                "values": [{"when": "billing", "value": "Biller"}],
+                "default": "Member"
+            },
+            // No match and no default: the claim is left out.
+            "absent": {"source": "roles", "values": [{"when": "billing", "value": "Biller"}]}
+        }
+    }))
+    .unwrap();
+    client.validate().unwrap();
+
+    let w = world_with(|cfg| cfg.clients.push(client));
+    let jwks = get(&w.app, "/.well-known/jwks.json", None).await.json();
+    let (verifier, challenge) = pkce();
+    // Not the groups scope: a client's own claims come with `openid`.
+    let page = get(
+        &w.app,
+        &authorize_scoped("do", APP_CB, &challenge, "openid email", ""),
+        None,
+    )
+    .await;
+    let r = login_with_passkey(&w, &page, &w.passkey).await;
+    let tok = redeem(
+        &w,
+        "do",
+        r.json()["redirect"].as_str().unwrap(),
+        &verifier,
+        None,
+    )
+    .await;
+    let id = verify_rs256(&jwks, tok["id_token"].as_str().unwrap());
+    assert_eq!(id["team_role"], json!("Modifier"));
+    assert_eq!(id["do_groups"], json!(["staff", "strong"]));
+    assert_eq!(id["tiers"], json!(["gold", "bronze"]));
+    assert_eq!(id["fallback"], json!("Member"));
+    assert!(id.get("absent").is_none(), "{id}");
+    // The defaults are untouched: no groups scope, no groups or roles.
+    assert!(
+        id.get("roles").is_none() && id.get("groups").is_none(),
+        "{id}"
+    );
+
+    // userinfo says the same.
+    let ui = send(
+        &w.app,
+        Request::get("/oauth/userinfo")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", tok["access_token"].as_str().unwrap()),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .json();
+    assert_eq!(ui["team_role"], json!("Modifier"));
+    assert_eq!(ui["tiers"], json!(["gold", "bronze"]));
+
+    // Other clients see none of it.
+    let (verifier, challenge) = pkce();
+    let page = get(&w.app, &authorize_url("app", APP_CB, &challenge, ""), None).await;
+    let r = login_with_passkey(&w, &page, &w.passkey).await;
+    let tok = redeem(
+        &w,
+        "app",
+        r.json()["redirect"].as_str().unwrap(),
+        &verifier,
+        None,
+    )
+    .await;
+    let id = verify_rs256(&jwks, tok["id_token"].as_str().unwrap());
+    assert!(id.get("team_role").is_none(), "{id}");
+    assert_eq!(id["roles"], json!(["admin"]));
+}
+
+#[test]
+fn per_client_claims_are_checked() {
+    let with = |claims: Value| -> Result<(), String> {
+        let c: Client = serde_json::from_value(json!({
+            "client_id": "do",
+            "redirect_uris": [APP_CB],
+            "claims": claims
+        }))
+        .map_err(|e| e.to_string())?;
+        c.validate().map_err(|e| e.to_string())
+    };
+    let one = json!({"source": "roles", "values": [{"when": "admin", "value": "Modifier"}]});
+    assert!(with(json!({"team_role": one})).is_ok());
+    // A claim the hub sets itself cannot be replaced.
+    for name in [
+        "sub", "iss", "aud", "exp", "nonce", "acr", "email", "groups", "roles", "",
+    ] {
+        assert!(with(json!({ (name): one })).is_err(), "{name}");
+    }
+    // Only roles and groups are sources.
+    assert!(with(json!({"x": {"source": "attrs", "multiple": true}})).is_err());
+    // One value needs `values` to say which one.
+    assert!(with(json!({"x": {"source": "roles"}})).is_err());
+    assert!(with(json!({"x": {"source": "roles", "default": "Member"}})).is_err());
+    // Empty names and values are mistakes.
+    assert!(
+        with(json!({"x": {"source": "roles", "values": [{"when": "", "value": "A"}]}})).is_err()
+    );
+    assert!(
+        with(json!({"x": {"source": "roles", "values": [{"when": "a", "value": ""}]}})).is_err()
+    );
+    // Unknown keys are typos, not ignored.
+    assert!(with(json!({"x": {"source": "roles", "multiple": true, "defualt": "A"}})).is_err());
+}

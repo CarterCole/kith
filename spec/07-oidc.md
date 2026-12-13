@@ -85,7 +85,8 @@ Clients are registered in a JSON file, passed as `kith hub serve --clients clien
   "backchannel_logout_uri": "https://app.example/hooks/logout",   // §7.6
   "frontchannel_logout_uri": "https://app.example/logout",        // §7.6
   "id_token_encrypted_response_alg": "RSA-OAEP-256" | "ECDH-ES",  // §7.5
-  "jwks": { "keys": [ … ] }                  // the client's public keys, for encryption
+  "jwks": { "keys": [ … ] },                 // the client's public keys, for encryption
+  "claims": { "team_role": { … } }           // the client's own claims (§7.2.2)
 }
 ```
 
@@ -267,6 +268,49 @@ curl -s -X POST https://id.example.com/v1/admin/clients \
        "redirect_uris": ["https://questions.example.com/callback"],
        "token_endpoint_auth_method": "none"}'
 ```
+
+### 7.2.2 A client's own claims
+
+Some apps read a claim of their own rather than `groups` or `roles`: DigitalOcean reads
+the team role from `team_role`, which must name one of its roles (`Member`, `Modifier`,
+`Biller`, …). A configured client can have such claims, made from the identity's roles
+or groups, in `claims`:
+
+```json
+"claims": {
+  "team_role": {
+    "source": "roles",                         // or "groups"
+    "values": [                                // first match wins: most powerful first
+      { "when": "ops-lead",      "value": "Modifier" },
+      { "when": "billing-admin", "value": "Biller" },
+      { "when": "staff",         "value": "Member" }
+    ],
+    "default": "Member",                       // when nothing matches; absent: no claim
+    "multiple": false                          // true: every match, as a list
+  },
+  "do_groups": { "source": "groups", "multiple": true }   // a plain rename
+}
+```
+
+- With `values`, a Kith role or group named in `when` becomes `value`; values not listed
+  are left out. With `multiple` false (the default) the claim is one string: the first
+  entry of `values` that the identity has, so the operator lists the most powerful
+  first. With `multiple` true it is a list of every match, in the order of `values`,
+  without repeats.
+- Without `values`, the claim is the roles or groups as they are, under the new name.
+  This needs `multiple`: one value needs `values` to say which.
+- When nothing matches, the claim is `default` (a list of it with `multiple`), or left
+  out when there is no `default`. A client that keeps a role it set before, as
+  DigitalOcean does, then keeps it.
+- The claims go in the ID token and userinfo whenever `openid` is asked for, without
+  the `groups` scope: the operator chose to give them to this client, and an app such as
+  DigitalOcean does not ask for `groups`. They are shown on the consent page (§7.3) with
+  the rest. They are not in the access token. `groups` and `roles` are unchanged.
+- The hub refuses to start on a mapping it does not understand: a claim it sets itself
+  (`sub`, `iss`, `aud`, `exp`, `nonce`, `acr`, `email`, `groups`, `roles`, …), a source
+  other than `roles` or `groups`, an empty `when`, `value` or `default`, or an unknown
+  key.
+- Only clients in the `--clients` file have them. A registered client cannot (§7.2).
 
 ## 7.3 Authorization request
 
@@ -1101,6 +1145,29 @@ api_url = https://id.example.com/oauth/userinfo
 use_pkce = true
 login_attribute_path = preferred_username
 role_attribute_path = contains(roles[*], 'billing-admin') && 'Admin' || 'Viewer'
+```
+
+- **DigitalOcean** (team SSO). DigitalOcean reads the team role from `team_role` in the
+  ID token, so give the client that claim (§7.2.2). Owner cannot be given through SSO.
+  This configuration is not yet tested against DigitalOcean:
+
+```json
+{
+  "client_id": "digitalocean",
+  "client_secret": "change-me",
+  "name": "DigitalOcean",
+  "redirect_uris": ["<the callback URL DigitalOcean's SSO settings show>"],
+  "claims": {
+    "team_role": {
+      "source": "roles",
+      "values": [
+        { "when": "ops-lead",      "value": "Modifier" },
+        { "when": "billing-admin", "value": "Biller" }
+      ],
+      "default": "Member"
+    }
+  }
+}
 ```
 
 ## 7.10 Admin API

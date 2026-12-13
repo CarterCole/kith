@@ -136,6 +136,10 @@
     origins of registered redirect URIs for token and userinfo ([spec §7.1.1](../spec/07-oidc.md)).
   - Back- and front-channel logout notices.
   - ID tokens encrypted to the client (`RSA-OAEP-256`, `ECDH-ES`; checked against `jose`).
+  - A client's own claims in `clients.json` ([spec §7.2.2](../spec/07-oidc.md)): a role
+    or group renamed, mapped to the app's names and narrowed to one value, first match
+    wins, with a default. Made for DigitalOcean's `team_role`; tested in process, not yet
+    against DigitalOcean.
   - Browser passkey enrollment brokered by the hub (`kith passkey enroll`), on this
     computer or, with `--qr`, on a phone that scans the link from the terminal.
   - Browser sign-up with `--signup`: a passkey and a downloaded recovery key make an
