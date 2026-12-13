@@ -1503,10 +1503,13 @@ fn token_exchange(h: &Hub, req: &TokenReq) -> ApiResult<Value> {
                 a.amr.push("mfa".into());
                 a.aal = a.aal.max(2);
             }
-            match req.role.as_deref() {
-                None => h.issue(&a, &audience, None),
-                Some(role) => h.issue_assuming(&a, &audience, role),
-            }
+            let mut claims = h.access_claims_assuming(&a, &audience, None, req.role.as_deref())?;
+            // Bind the token to the session key that signed in (spec §3.5, `cnf.jkt`), so
+            // a resource server can pair it with something that key signed. The key is
+            // certified only until its grant ends, and the token ends no later.
+            claims.cnf = Some(json!({ "jkt": v.session_key.jwk_thumbprint() }));
+            claims.exp = claims.exp.min(v.grant.exp.max(claims.iat));
+            h.token_response(&claims)
         }
         TT_DELEGATION => {
             if req.role.is_some() {

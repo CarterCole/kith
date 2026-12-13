@@ -188,8 +188,34 @@ enum Cmd {
     },
     /// Print a valid access token for an audience (logging in if needed).
     Token {
+        /// The audience, e.g. `api://invoices`. Defaults to the hub.
+        #[arg(value_name = "AUD", conflicts_with = "aud")]
+        audience: Option<String>,
+        /// The audience, as a flag.
         #[arg(long)]
         aud: Option<String>,
+        /// Only a token bound to this machine's session key: its `cnf.jkt` is the key's
+        /// thumbprint (spec §3.5), so it goes with what `kith sign --session` signs.
+        #[arg(long)]
+        bound: bool,
+    },
+    /// Sign a payload from stdin, framed as `kith-sign/v1` for `--context` (spec §3.6),
+    /// so the signature can't pass for a grant, a challenge or another protocol object.
+    /// Prints JSON for another program to check. The device must be active and hold
+    /// the `session` capability.
+    Sign {
+        /// What the payload is, e.g. `zeroflip/msg`. A signature in one context does not
+        /// verify in another.
+        #[arg(long)]
+        context: String,
+        /// Sign with this machine's session key, not its device key. The output carries
+        /// the key (`x`) and the grant that certifies it; `kith token <aud> --bound`
+        /// fetches a token bound to the same key.
+        #[arg(long)]
+        session: bool,
+        /// Read the payload from this file instead of stdin.
+        #[arg(long)]
+        file: Option<PathBuf>,
     },
     /// Show the claims of the stored access token. With `--full`, ask the hub for your
     /// key event log, devices, sessions and recovery state, and add what this machine
@@ -1438,6 +1464,75 @@ fn cached_token(home: &mut Home, aud: Option<String>) -> Result<String> {
     Ok(login(home, Some(aud), "session", None, None, None)?.1)
 }
 
+/// The `cnf.jkt` an access token is bound to, if any. The token came from the hub over
+/// TLS, so this reads it without checking the signature: it only decides whether to
+/// fetch another.
+fn token_jkt(tok: &str) -> Option<String> {
+    jws::decode(tok).ok()?.claims["cnf"]["jkt"].as_str().map(String::from)
+}
+
+/// An access token for `aud` bound to this machine's current session key (spec §3.5).
+/// A cached token bound to an earlier session key, or to none, is replaced. A hub that
+/// does not bind tokens is an error, not a quiet bearer token.
+fn bound_token(home: &mut Home, aud: Option<String>) -> Result<String> {
+    let jkt = session(home)?.secret.public().jwk_thumbprint();
+    let tok = cached_token(home, aud.clone())?;
+    if token_jkt(&tok).as_deref() == Some(jkt.as_str()) {
+        return Ok(tok);
+    }
+    let (_, tok) = login(home, aud, "session", None, None, None)?;
+    match token_jkt(&tok) {
+        Some(j) if j == jkt => Ok(tok),
+        Some(_) => bail!("the hub bound the token to another key than this session's"),
+        None => bail!("the hub at {} does not bind tokens to session keys (cnf.jkt, spec §3.5); it needs updating", home.hub()?),
+    }
+}
+
+/// The bytes of `--file`, or of stdin when there is none.
+pub(crate) fn read_input(file: &Option<PathBuf>) -> Result<Vec<u8>> {
+    match file {
+        Some(p) => std::fs::read(p).with_context(|| format!("reading {}", p.display())),
+        None => {
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)?;
+            Ok(buf)
+        }
+    }
+}
+
+/// `kith sign`: frame the payload for `context` (`kith_core::signing`) and sign it with
+/// this machine's device key or, with `session_key`, its session key. Either way the
+/// device must be active and hold the `session` capability: a session key acts for its
+/// device, so it signs only what the device could.
+fn sign(home: &mut Home, context: &str, session_key: bool, file: Option<PathBuf>) -> Result<()> {
+    let payload = read_input(&file)?;
+    let msg = kith_core::signing::framed(context, &payload)?;
+    let dev_id = home.device_id()?;
+    let st = home.state()?;
+    let dev = st.device(&dev_id).ok_or_else(|| anyhow!("device {dev_id} is not active in the KEL"))?.clone();
+    if !dev.caps.iter().any(|c| c == "session") {
+        bail!("device {dev_id} has no `session` capability, so it cannot sign");
+    }
+    if session_key {
+        print(&agent::session_signature(&session(home)?, context, &payload)?);
+        return Ok(());
+    }
+    if dev.kind == DeviceKind::Passkey {
+        bail!("a passkey signs through WebAuthn, not `kith sign`; use --session");
+    }
+    let (_, key) = home.device()?;
+    let sig = key.sign(&msg)?;
+    print(&json!({
+        "did": st.did,
+        "device": dev_id,
+        "key": dev.key,
+        "context": context,
+        "alg": sig.alg,
+        "sig": sig.sig,
+    }));
+    Ok(())
+}
+
 fn bearer(home: &mut Home) -> Result<String> {
     Ok(format!("Bearer {}", cached_token(home, None)?))
 }
@@ -2237,7 +2332,12 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{tok}");
             }
         }
-        Cmd::Token { aud } => println!("{}", cached_token(&mut home, aud)?),
+        Cmd::Token { audience, aud, bound } => {
+            let aud = audience.or(aud);
+            let tok = if bound { bound_token(&mut home, aud)? } else { cached_token(&mut home, aud)? };
+            println!("{tok}");
+        }
+        Cmd::Sign { context, session, file } => sign(&mut home, &context, session, file)?,
         Cmd::Whoami { aud: _, full: true } => {
             let hub = home.hub()?;
             let auth = bearer(&mut home)?;

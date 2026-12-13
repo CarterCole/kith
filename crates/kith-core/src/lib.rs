@@ -39,6 +39,7 @@ pub mod recovery;
 pub mod resolve;
 pub mod revoke;
 pub mod session;
+pub mod signing;
 pub mod sshsig;
 pub mod token;
 pub mod totp;
