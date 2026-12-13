@@ -387,11 +387,29 @@ pub async fn deny(State(h): State<Arc<Hub>>, Path(id): Path<String>) -> ApiResul
 
 /// The page the QR code opens, on the phone. Opening it tells the computer it was
 /// scanned.
-pub async fn page(State(h): State<Arc<Hub>>, ip: ClientIp, Path(id): Path<String>) -> Response {
+/// Whether the caller asked for JSON: a native app reads the page's data rather than
+/// the page (spec §7.16).
+fn wants_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim().starts_with("application/json")))
+}
+
+pub async fn page(
+    State(h): State<Arc<Hub>>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let json = wants_json(&headers);
     let Ok(x) = with(&h, &id, |x| {
         x.scanned = true;
         Ok(x.clone())
     }) else {
+        if json {
+            return not_found().into_response();
+        }
         return pages::message(
             StatusCode::NOT_FOUND,
             "Code expired",
@@ -405,7 +423,7 @@ pub async fn page(State(h): State<Arc<Hub>>, ip: ClientIp, Path(id): Path<String
         .as_ref()
         .and_then(|r| h.store.request(r).ok().flatten())
         .map_or(1, |ar| ar.min_aal);
-    pages::handoff(json!({
+    let data = json!({
         "id": id,
         "state": x.state(),
         "client_name": name,
@@ -419,7 +437,11 @@ pub async fn page(State(h): State<Arc<Hub>>, ip: ClientIp, Path(id): Path<String
         "rp_id": h.cfg.rp_id,
         "min_aal": min_aal,
         "max_aal": MAX_AAL,
-    }))
+    });
+    if json {
+        return Json(data).into_response();
+    }
+    pages::handoff(data)
 }
 
 pub async fn qr_svg(State(h): State<Arc<Hub>>, Path(id): Path<String>) -> Response {

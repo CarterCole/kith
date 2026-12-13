@@ -44,5 +44,7 @@ aws = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-sdk-pinpointsmsvoicev2"]
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# The phone apps' core, driven against a real hub (tests/phone_app.rs).
+kith-mobile = { path = "../kith-mobile" }
 # In-memory exporters for the telemetry tests.
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
