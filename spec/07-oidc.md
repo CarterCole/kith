@@ -1600,7 +1600,72 @@ shown.
 The page shows the QR code at once on a device with a fine pointer (a computer), and
 behind "Sign in with your phone" under "Other ways to sign in" on a touch screen.
 
-## 7.16 Not yet implemented
+## 7.16 Native phone apps
+
+A native app joins an identity as a `hardware` device (§1.3.3) whose key is in the
+phone's secure hardware: StrongBox, or the TEE without one, on Android; the Secure
+Enclave on iOS. The key is P-256, cannot be exported, and signs only after a strong
+biometric, every time: on Android `setUserAuthenticationParameters(0,
+AUTH_BIOMETRIC_STRONG)`, on iOS `.biometryCurrentSet`. Enrolling another fingerprint or
+face destroys it (`setInvalidatedByBiometricEnrollment`, `biometryCurrentSet`). That
+per-use activation factor is why the app declares `aal: 3`, as `kith device join
+--touch-id` does. Nothing proves it yet: the hub takes the declared `aal` as it takes a
+CLI's, signed by the manage policy (Android Key Attestation and Apple App Attest are
+planned, §2.5).
+
+The app uses the hub's existing routes:
+
+| Step | Route | Notes |
+|------|-------|-------|
+| Join | `POST /v1/join` `{device: {key, name, kind: "hardware", aal: 3}}`, then as a terminal does (§7.13) | The app shows the link and the key's code; a browser signed in to the identity, on a computer or on the phone, claims and approves it. The app checks the event before its key signs the proof. |
+| Sign in | session chain (§2.2): `POST /v1/oauth/token` | Each grant takes a fingerprint and lasts at most an hour; the session key stays in memory. The session is AAL 3, `amr: hwk`. |
+| Sign in by challenge | `POST /v1/auth/challenge`, `POST /v1/auth/verify` (§2.3) | A `signature` factor. |
+| Sign a computer in | the handoff (§7.15): `GET /handoff/{id}` with `Accept: application/json`, then `POST /v1/handoff/{id}/approve` with a `signature` factor | Capped at AAL 2, as for a passkey. |
+
+`GET /handoff/{id}` answers `Accept: application/json` with the data the page is built
+from: `id`, `state`, `client_name`, `browser`, `ip`, `phone_ip`, `created`, `expires_at`,
+`challenge_id`, `message`, `rp_id`, `min_aal`, `max_aal`. As for the page, reading it marks
+the handoff `scanned`. An unknown or expired handoff is a JSON 404.
+
+**What the device key signs.** The same key signs grants, join proofs and sign-in
+messages, so the app signs nothing it was handed unchecked. A hub that sent a grant's
+signing input as a "challenge" would otherwise get a grant for a session key of its
+choosing. Before the key signs:
+
+- a join proof: the event is the next one on the log the hub serves for the identity
+  that claimed the request, is unsigned, and adds exactly the device the app asked for
+  (key, name, `hardware`, `aal`, caps `session` and `alias`, no `rp_id` or `xkey`), and the
+  message is that event's;
+- a grant: the device is active in the identity's log with this key and the `session`
+  cap;
+- a sign-in challenge: it is a current sign-in challenge for this identity (§2.3), as the
+  CLI checks;
+- a handoff: the scanned link is `<hub>/handoff/<id>` for the hub the app joined, the
+  hub's answer names that `id`, and the message is the sign-in-by-phone text for that
+  link, with no more than 10 minutes between `Issued At` and `Expiration Time`, and
+  current.
+
+The platform returns the signature DER-encoded; the app sends raw `r || s` with low `s`,
+and checks it verifies under the device key first.
+
+**Reference implementation.** `crates/kith-mobile` is the protocol for both platforms, in
+Rust, exported to Kotlin and Swift with UniFFI. The platform's key store signs through a
+`DeviceKeySigner` callback; the app does the HTTP. `apps/android` is the Android app
+(Android 11 or later). `crates/kith-hub/tests/phone_app.rs` drives the crate against a
+hub: join, a session at AAL 3, a challenge login, and a handoff capped at AAL 2.
+
+Not yet implemented:
+
+- Hub verification of Android Key Attestation and Apple App Attest at join, so `aal: 3`
+  and the key's home are attested, not declared.
+- Joining by scanning the account page's "Add a device" code: that invite makes a
+  passkey (§7.13), not a hardware key.
+- A manage key in the phone's secure hardware, so the app can approve devices and sign
+  rotations.
+- Push: a sign-in waiting on the phone without a code to scan.
+- The iOS app.
+
+## 7.17 Not yet implemented
 
 - A page for the user to review and withdraw remembered consent (the admin API can).
 - Email-first sign-in that sends an org's people to the org's own identity provider

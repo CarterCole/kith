@@ -132,6 +132,7 @@ kith alias new gaming && kith alias prove gaming --aud https://shop.example
 kith delegate --to did:kith:… --action 'Query.*'
 kith rotate --revoke-devices                 # recovery keys (or paper key + TOTP co-signer)
 kith device join --hub https://hub.example --tpm     # Linux, built with --features tpm: this device's key in the TPM
+# Android: the Kith app joins the same way, its key in StrongBox behind your fingerprint (AAL 3)
 kith keys new-manage --tpm                   # a manage key in the TPM, behind a PIN; prints its did:key
 kith rotate --manage did:key:zDn… --manage laptop --manage-threshold 1   # where the recovery keys are: either may manage
 kith hub serve --bundle bundle.json --clients clients.json   # run a hub (+ OIDC clients)
@@ -283,6 +284,8 @@ permit(principal in Role::"billing-reader", action == Action::"Document.read", r
 | `crates/kith-core` | Keys, WebAuthn, signer policies, KEL, aliases, JWS, sessions, agent instances and delegation, access tokens, TOTP, Cedar authz, bundle file checks, verified-domain proofs, vault, policy DAG, revocations, beacons (drand, NIST 2.0), OpenTimestamps |
 | `crates/kith-hub` | Reference hub: KEL registry, challenge login, token exchange, TOTP, co-signer, verified email, phone and domain contacts (TXT, CNAME or HTML-file proof, witnessed by any hub), OpenID Connect provider with email-first or passkey login (or a phone's passkey, by QR code), step-up and enrollment pages, an account page that sets up an authenticator app, public profile and `whoami` views, names in a verified domain with WebFinger, org pages with policy drafts for the org's keys to sign, org registration through an operator's queue, SQLite state store, rate limits, admin API, block store and IPFS-gateway route, revocation feeds and heartbeats |
 | `crates/kith-cli` | `kith` binary, including the local bundle editor (`kith bundle edit`) and `kith agent` for instances of an agent device |
+| `crates/kith-mobile` | The phone apps' core, exported to Kotlin and Swift with UniFFI: checks what the hub sends before the platform's key signs it ([spec §7.16](spec/07-oidc.md)) |
+| `apps/android` | Android app: a StrongBox key behind a fingerprint for every signature, joining at AAL 3; signs a computer in by its QR code (`apps/android/build-rust.sh`, then `./gradlew assembleDebug`) |
 | `packages/js` | `@kith/auth`: verifier, Cedar engine (wasm), GraphQL middleware, browser client, policy DAG slices, revocation follower, beacon verifiers |
 | `packages/python` | `kith-auth`: verifier, Cedar engine (cedarpy), graphql-core middleware |
 | `examples/` | Shared policy bundle, GraphQL schema and data used by every example and test |

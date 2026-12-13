@@ -4,6 +4,18 @@ Kith is a draft. The format will change until v1, so entries record what changed
 behaviour, not a promise about compatibility. Versions follow the workspace version in
 `Cargo.toml`.
 
+## Unreleased
+
+### Added
+
+- **Android app and the phone apps' core** (spec §7.16). `crates/kith-mobile` exports
+  the protocol to Kotlin and Swift with UniFFI; the platform's key store signs through a
+  `DeviceKeySigner` callback, and the crate checks each message first. `apps/android`
+  keeps a P-256 key in StrongBox (or the TEE) that signs only after a fingerprint, joins
+  as a `hardware` device at AAL 3, signs in at AAL 3, and signs a computer in by its QR
+  code at AAL 2. `GET /handoff/{id}` answers `Accept: application/json` with the page's
+  data.
+
 ## 0.8.0 (2026-12-13)
 
 ### Added
