@@ -22,7 +22,7 @@
 //!   the hub's SQLite store ([`crate::store`]), so a restart signs nobody out.
 //! * `/oauth/login` and `/oauth/register` are rate limited per client address.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -180,6 +180,130 @@ pub struct Client {
     /// The client's public keys (a JWK Set), for encrypted ID tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks: Option<Value>,
+    /// Claims of this client's own, made from the identity's roles or groups, such as
+    /// DigitalOcean's `team_role` (§7.2.2). Released with `openid`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claims: BTreeMap<String, ClaimMapping>,
+}
+
+/// Where a client's own claim takes its values from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClaimSource {
+    Roles,
+    Groups,
+}
+
+/// One of a client's own claims (§7.2.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimMapping {
+    pub source: ClaimSource,
+    /// Kith value to claim value, in order: with `multiple` false the first one the
+    /// identity has wins, so list the most powerful first. Absent: values as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<ClaimValue>>,
+    /// The value when nothing matches. Absent: the claim is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// A list of every match, rather than one string.
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimValue {
+    pub when: String,
+    pub value: String,
+}
+
+/// Claims the hub sets itself, which a client's own claims may not replace.
+const HUB_CLAIMS: &[&str] = &[
+    "iss",
+    "sub",
+    "aud",
+    "exp",
+    "iat",
+    "nbf",
+    "jti",
+    "auth_time",
+    "nonce",
+    "acr",
+    "amr",
+    "azp",
+    "sid",
+    "at_hash",
+    "c_hash",
+    "s_hash",
+    "cnf",
+    "scope",
+    "client_id",
+    "name",
+    "preferred_username",
+    "email",
+    "email_verified",
+    "phone_number",
+    "phone_number_verified",
+    "groups",
+    "roles",
+    "work",
+    "attrs",
+    "aal",
+    "dev",
+    "linked_account",
+    "contact_attestations",
+    "account_attestation",
+];
+
+impl ClaimMapping {
+    fn validate(&self, name: &str) -> Result<(), String> {
+        if name.is_empty() || HUB_CLAIMS.contains(&name) {
+            return Err(format!(
+                "claim {name:?} is set by the hub and cannot be replaced"
+            ));
+        }
+        if !self.multiple && self.values.is_none() {
+            return Err(format!(
+                "claim {name}: one value needs `values` to say which (or set `multiple`)"
+            ));
+        }
+        for v in self.values.iter().flatten() {
+            if v.when.is_empty() || v.value.is_empty() {
+                return Err(format!("claim {name}: `when` and `value` may not be empty"));
+            }
+        }
+        if self.default.as_deref() == Some("") {
+            return Err(format!("claim {name}: `default` may not be empty"));
+        }
+        Ok(())
+    }
+
+    /// The claim for an identity with these roles and groups, if any.
+    fn apply(&self, c: &AccessClaims) -> Option<Value> {
+        let have = match self.source {
+            ClaimSource::Roles => &c.roles,
+            ClaimSource::Groups => &c.groups,
+        };
+        let mut out: Vec<&str> = match &self.values {
+            None => have.iter().map(String::as_str).collect(),
+            Some(vs) => vs
+                .iter()
+                .filter(|v| have.contains(&v.when))
+                .map(|v| v.value.as_str())
+                .collect(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|v| seen.insert(*v));
+        if out.is_empty() {
+            out.extend(self.default.as_deref());
+        }
+        match (self.multiple, out.first()) {
+            (_, None) => None,
+            (true, _) => Some(json!(out)),
+            (false, Some(first)) => Some(json!(first)),
+        }
+    }
 }
 
 impl Default for Client {
@@ -200,6 +324,7 @@ impl Default for Client {
             id_token_encrypted_response_alg: None,
             id_token_encrypted_response_enc: default_enc(),
             jwks: None,
+            claims: BTreeMap::new(),
         }
     }
 }
@@ -247,7 +372,23 @@ impl Client {
             )
             .map_err(|e| anyhow::anyhow!("client {}: {e}", self.client_id))?;
         }
+        for (name, m) in &self.claims {
+            m.validate(name)
+                .map_err(|e| anyhow::anyhow!("client {}: {e}", self.client_id))?;
+        }
         Ok(())
+    }
+
+    /// This client's own claims (§7.2.2), released with `openid`.
+    fn own_claims(&self, scope: &str, c: &AccessClaims, out: &mut Map<String, Value>) {
+        if !scope_has(scope, "openid") {
+            return;
+        }
+        for (name, m) in &self.claims {
+            if let Some(v) = m.apply(c) {
+                out.insert(name.clone(), v);
+            }
+        }
     }
 
     pub(crate) fn display_name(&self) -> String {
@@ -943,7 +1084,11 @@ pub async fn consent_page(
     // Show the values the app would receive, not only the names of the scopes.
     let mut claims = h
         .access_claims(&a, &client.access_audience(), None)
-        .map(|c| scoped_claims(&ar.scope, &c))
+        .map(|c| {
+            let mut m = scoped_claims(&ar.scope, &c);
+            client.own_claims(&ar.scope, &c, &mut m);
+            m
+        })
         .unwrap_or_default();
     if scope_has(&ar.scope, "linked_account") {
         claims.insert("linked_account".into(), json!(a.alias));
@@ -1258,6 +1403,7 @@ fn issue_tokens(
         id["sid"] = json!(sid);
     }
     let mut claims = scoped_claims(scope, &at);
+    client.own_claims(scope, &at, &mut claims);
     h.add_contact_claims(&authn.st.did, scope, &mut claims)?;
     for (k, v) in claims {
         id[k] = v;
@@ -1409,6 +1555,9 @@ pub async fn userinfo(State(h): State<Arc<Hub>>, headers: HeaderMap) -> ApiResul
     }
     let scope = c.scope.as_deref().unwrap_or_default();
     let mut claims = scoped_claims(scope, &c);
+    if let Some(client) = c.client_id.as_deref().and_then(|id| h.client(id)) {
+        client.own_claims(scope, &c, &mut claims);
+    }
     if let Some(did) = h.did_for(&c) {
         h.add_contact_claims(&did, scope, &mut claims)?;
     }

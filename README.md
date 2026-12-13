@@ -174,7 +174,10 @@ kith hub serve --email-from no-reply@example.com --sms-from +15555550199   # sen
 Register the app in `clients.json`, then point it at the hub's discovery URL,
 `https://id.example.com/.well-known/openid-configuration`. Users sign in with a passkey.
 The app receives an RS256 ID token with `sub`, `email`, `groups`, `roles` and
-`acr=urn:kith:acr:aal2`, plus a Kith access token for your APIs.
+`acr=urn:kith:acr:aal2`, plus a Kith access token for your APIs. An app that reads a
+claim of its own, such as DigitalOcean's `team_role`, gets it from that client's `claims`
+in `clients.json`, which maps Kith roles or groups to the app's names
+([spec §7.2.2](spec/07-oidc.md)).
 
 ```ts
 import * as oidc from "openid-client";   // or Auth.js, Django allauth, oauth2-proxy, Grafana…
