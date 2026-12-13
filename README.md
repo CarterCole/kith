@@ -132,7 +132,7 @@ kith alias new gaming && kith alias prove gaming --aud https://shop.example
 kith delegate --to did:kith:… --action 'Query.*'
 kith rotate --revoke-devices                 # recovery keys (or paper key + TOTP co-signer)
 kith device join --hub https://hub.example --tpm     # Linux, built with --features tpm: this device's key in the TPM
-# Android: the Kith app joins the same way, its key in StrongBox behind your fingerprint (AAL 3)
+# Android and iOS: the Kith app joins the same way, its key in StrongBox behind your fingerprint, or in the Secure Enclave behind Face ID (AAL 3)
 kith keys new-manage --tpm                   # a manage key in the TPM, behind a PIN; prints its did:key
 kith rotate --manage did:key:zDn… --manage laptop --manage-threshold 1   # where the recovery keys are: either may manage
 kith hub serve --bundle bundle.json --clients clients.json   # run a hub (+ OIDC clients)
@@ -286,6 +286,7 @@ permit(principal in Role::"billing-reader", action == Action::"Document.read", r
 | `crates/kith-cli` | `kith` binary, including the local bundle editor (`kith bundle edit`) and `kith agent` for instances of an agent device |
 | `crates/kith-mobile` | The phone apps' core, exported to Kotlin and Swift with UniFFI: checks what the hub sends before the platform's key signs it ([spec §7.16](spec/07-oidc.md)) |
 | `apps/android` | Android app: a StrongBox key behind a fingerprint for every signature, joining at AAL 3; signs a computer in by its QR code (`apps/android/build-rust.sh`, then `./gradlew assembleDebug`) |
+| `apps/ios` | iOS app: a Secure Enclave key behind Face ID (or Face ID or the passcode) for every signature, joining at AAL 3; signs a computer in by its QR code (`apps/ios/build-rust.sh`, then `xcodegen`) |
 | `packages/js` | `@kith/auth`: verifier, Cedar engine (wasm), GraphQL middleware, browser client, policy DAG slices, revocation follower, beacon verifiers |
 | `packages/python` | `kith-auth`: verifier, Cedar engine (cedarpy), graphql-core middleware |
 | `examples/` | Shared policy bundle, GraphQL schema and data used by every example and test |
