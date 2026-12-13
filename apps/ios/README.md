@@ -46,7 +46,7 @@ open Kith.xcodeproj                            # run on an iPhone with Face ID
 ```
 
 `KITH_TEAM_ID` is the Apple developer team that signs the app (Xcode → Settings →
-Accounts). The bundle id is `com.cartercole.kith`; change it in `project.yml`.
+Accounts). The bundle id is `com.cartertech.kith`; change it in `project.yml`.
 
 ## Not yet
 

@@ -1,7 +1,7 @@
 # XcodeGen spec: `xcodegen` in apps/ios makes Kith.xcodeproj (see README.md).
 name: Kith
 options:
-  bundleIdPrefix: com.cartercole
+  bundleIdPrefix: com.cartertech
   deploymentTarget:
     iOS: "16.0"
 packages:
@@ -26,7 +26,7 @@ targets:
         NSCameraUsageDescription: Kith scans the QR code a computer shows to sign it in.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cartercole.kith
+        PRODUCT_BUNDLE_IDENTIFIER: com.cartertech.kith
         DEVELOPMENT_TEAM: ${KITH_TEAM_ID}
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.0"

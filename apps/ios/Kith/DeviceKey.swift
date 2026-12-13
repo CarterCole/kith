@@ -26,7 +26,7 @@ final class DeviceKey {
         }
     }
 
-    fileprivate static let tag = Data("com.cartercole.kith.device-key".utf8)
+    fileprivate static let tag = Data("com.cartertech.kith.device-key".utf8)
 
     let privateKey: SecKey
     /// The key's `did:key:zDn…`.
