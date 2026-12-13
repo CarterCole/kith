@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kith-core", "crates/kith-hub", "crates/kith-cli"]
+members = ["crates/kith-core", "crates/kith-hub", "crates/kith-cli", "crates/kith-mobile"]
 
 [workspace.package]
 version = "0.8.0"

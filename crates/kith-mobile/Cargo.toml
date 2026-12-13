@@ -1,0 +1,29 @@
+[package]
+name = "kith-mobile"
+description = "Kith for native phone apps: one Rust core for Android and iOS, through UniFFI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+name = "kith_mobile"
+
+[[bin]]
+# Generates the Kotlin and Swift bindings: `cargo run -p kith-mobile --features bindgen
+# --bin uniffi-bindgen -- generate --library <libkith_mobile.so|.a> --language kotlin …`
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+kith-core = { path = "../kith-core" }
+serde.workspace = true
+serde_json.workspace = true
+p256.workspace = true
+thiserror.workspace = true
+uniffi = "0.33"

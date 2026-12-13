@@ -38,7 +38,7 @@
 //! | `GET  /v1/domains/attest`                 | witness any DID's proof of a domain, signed (no token) |
 //! | `POST /v1/enroll`, `GET /enroll/{id}`     | enroll a browser passkey as a device            |
 //! | `POST /v1/join`, `/v1/join/invite`, `GET /join/{id}` | join a device, from a terminal or by QR code, approved by manage signers (see [`join`]) |
-//! | `POST /v1/handoff`, `GET /handoff/{id}`   | sign in by scanning a QR code with a phone that holds the passkey (see [`handoff`]) |
+//! | `POST /v1/handoff`, `GET /handoff/{id}`   | sign in by scanning a QR code with a phone that holds the passkey, or the Kith app (JSON to `Accept: application/json`; see [`handoff`]) |
 //! | `/v1/blocks`, `/v1/policy`, `/v1/revocations` | policy DAGs and revocations (see [`org`])   |
 //! | `GET /orgs/{name}`, `/v1/orgs/…`          | an org's page for its members, and policy drafts its manage keys sign with `kith org approve` (see [`orgpage`]) |
 //! | `POST, GET /v1/org-requests`, `GET, DELETE /v1/org-requests/{id}`, `GET /admin/orgs` | an identity asks to be named as an org; the admin role's queue page (see [`orgreq`]) |
