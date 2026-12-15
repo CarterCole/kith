@@ -79,6 +79,7 @@ struct HomeView: View {
             }
             .sheet(item: Binding(get: { model.handoff.map(HandoffBox.init) }, set: { if $0 == nil { model.handoff = nil } })) { box in
                 HandoffSheet(handoff: box.handoff)
+                    .environmentObject(model)
             }
             .confirmationDialog("Make a new key that unlocks with \(other(j.unlock).label.lowercased())?", isPresented: $confirmUnlock, titleVisibility: .visible) {
                 Button("Delete this key and join again", role: .destructive) {

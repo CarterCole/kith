@@ -18,8 +18,9 @@ struct KithApp: App {
                 }
                 .navigationTitle("Kith")
             }
-            .environmentObject(model)
             .overlay(alignment: .bottom) { Banner() }
+            // Last, so the banner and everything above it get the model.
+            .environmentObject(model)
         }
     }
 }
