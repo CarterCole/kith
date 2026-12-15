@@ -165,9 +165,11 @@
     signs through a callback, and the crate checks each message first (join event,
     grant, sign-in challenge, handoff). `apps/android` keeps a P-256 key in StrongBox or
     the TEE behind a fingerprint for every signature, joins at AAL 3, signs in at AAL 3,
-    and signs a computer in by its QR code (capped at AAL 2). `GET /handoff/{id}` answers
-    JSON to an app. The crate is tested against a hub (`tests/phone_app.rs`) with a
-    software key; the app is not yet tested on a device or emulator in CI.
+    and signs a computer in by its QR code (capped at AAL 2). `apps/ios` does the same
+    with a Secure Enclave key behind Face ID, or Face ID or the passcode, as the person
+    chooses when it joins. `GET /handoff/{id}` answers JSON to an app. The crate is tested against a hub (`tests/phone_app.rs`) with a
+    software key; the apps are not yet tested on a device or emulator in CI (the iOS app
+    is built for an iPhone by hand).
   - Proof of work as an account score: `POST /v1/work`, the `work` token attribute,
     mining in the sign-up page and `kith work` ([spec §7.12](../spec/07-oidc.md)).
   - Upstream OIDC providers as a login factor, starting with Telegram Login
@@ -294,7 +296,7 @@
 - **Phone apps** ([spec §7.16](../spec/07-oidc.md)). A phone's `aal: 3` is declared, not
   attested: the hub does not check Android Key Attestation or Apple App Attest. The app
   joins only by showing a link, not by scanning the account page's code, holds no manage
-  key, and gets no push. No iOS app yet, and no Android build or emulator test in CI.
+  key, and gets no push. No Android or iOS build or emulator test in CI.
 
 - **Found in the November 2026 review, not yet fixed.**
   - `kith policy publish` takes `revocations_through` from the hub without checking the
@@ -663,7 +665,7 @@ repeated here.
 |---|-----------|-----|
 | ~~1~~ | ~~Hub as an OIDC provider and a passkey login page~~ | Done ([spec §7](../spec/07-oidc.md)) |
 | ~~1b~~ | ~~Durable hub state (SQLite): sessions, refresh tokens, clients; an admin API; rate limits~~ | Done ([spec §7.9–7.10](../spec/07-oidc.md)) |
-| ~~2~~ | ~~Secure key storage in the CLI (keychain and Secure Enclave)~~ plus a mobile ~~app shell~~ | Key storage done ([spec §1.3.3](../spec/01-identity.md)); the Android app is done ([spec §7.16](../spec/07-oidc.md)), with attestation, iOS and a wallet remaining |
+| ~~2~~ | ~~Secure key storage in the CLI (keychain and Secure Enclave)~~ plus a mobile ~~app shell~~ | Key storage done ([spec §1.3.3](../spec/01-identity.md)); the Android and iOS apps are done ([spec §7.16](../spec/07-oidc.md)), with attestation and a wallet remaining |
 | 3 | EIP-1271 ChainVerifier and a Safe/Coinbase Smart Wallet manage policy | "A signer could be an Ethereum contract" |
 | 4 | Digital Credentials API attribute source, then Self/ZKPassport proofs | Government-ID-backed attributes ([passports](passports.md)) |
 | 5 | Cedar partial evaluation to SQL/Prisma filters; DataLoader-friendly row checks | "Lock down the query" at scale |

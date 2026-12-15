@@ -1,0 +1,7 @@
+# Build outputs of build-rust.sh and XcodeGen.
+KithMobile/kith_mobileFFI.xcframework/
+KithMobile/Sources/KithMobile/kith_mobile.swift
+Kith.xcodeproj/
+xcuserdata/
+DerivedData/
+Kith/Info.plist

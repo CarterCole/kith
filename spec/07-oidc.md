@@ -1607,9 +1607,13 @@ phone's secure hardware: StrongBox, or the TEE without one, on Android; the Secu
 Enclave on iOS. The key is P-256, cannot be exported, and signs only after a strong
 biometric, every time: on Android `setUserAuthenticationParameters(0,
 AUTH_BIOMETRIC_STRONG)`, on iOS `.biometryCurrentSet`. Enrolling another fingerprint or
-face destroys it (`setInvalidatedByBiometricEnrollment`, `biometryCurrentSet`). That
-per-use activation factor is why the app declares `aal: 3`, as `kith device join
---touch-id` does. Nothing proves it yet: the hub takes the declared `aal` as it takes a
+face destroys it (`setInvalidatedByBiometricEnrollment`, `biometryCurrentSet`). On iOS the
+person may instead choose, when the phone joins, Face ID or the device passcode
+(`.userPresence`, as the CLI's Touch ID key): the key then survives a change to Face ID,
+and whoever knows the passcode can sign. Either is a per-use activation factor (a
+biometric or a memorized secret, NIST SP 800-63B), which is why the app declares `aal:
+3`, as `kith device join --touch-id` does. The choice is fixed when the key is made;
+changing it means a new key, joined as a new device. Nothing proves it yet: the hub takes the declared `aal` as it takes a
 CLI's, signed by the manage policy (Android Key Attestation and Apple App Attest are
 planned, §2.5).
 
@@ -1651,7 +1655,8 @@ and checks it verifies under the device key first.
 **Reference implementation.** `crates/kith-mobile` is the protocol for both platforms, in
 Rust, exported to Kotlin and Swift with UniFFI. The platform's key store signs through a
 `DeviceKeySigner` callback; the app does the HTTP. `apps/android` is the Android app
-(Android 11 or later). `crates/kith-hub/tests/phone_app.rs` drives the crate against a
+(Android 11 or later), and `apps/ios` the iOS app (iOS 16 or later; in the Simulator,
+which has no Secure Enclave, a software key at `aal: 1`). `crates/kith-hub/tests/phone_app.rs` drives the crate against a
 hub: join, a session at AAL 3, a challenge login, and a handoff capped at AAL 2.
 
 Not yet implemented:
@@ -1663,7 +1668,8 @@ Not yet implemented:
 - A manage key in the phone's secure hardware, so the app can approve devices and sign
   rotations.
 - Push: a sign-in waiting on the phone without a code to scan.
-- The iOS app.
+- Opening a scanned link from the system camera in the app (universal links and app
+  links need an association file on the hub).
 
 ## 7.17 Not yet implemented
 

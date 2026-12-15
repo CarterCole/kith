@@ -262,14 +262,17 @@ async fn names_are_served_only_while_the_holder_who_gave_them_holds_the_domain()
 
 #[tokio::test]
 async fn a_stale_domain_stops_answering_until_it_is_checked_again() {
-    let w = world_with(|c| c.domains.max_age = 1);
+    // The hub's clock is in whole seconds and a proof is fresh while now < verified_at +
+    // max_age, so max_age 1 leaves only the rest of the second it was checked in: a slow
+    // runner crossed into the next before the first lookup. 3 leaves at least 2 seconds.
+    let w = world_with(|c| c.domains.max_age = 3);
     let (ada, acme) = (person(&w.hub), person(&w.hub));
     let a = bearer(&w, &acme).await;
     hold(&w, &acme, &a, "example.com").await;
     give(&w, &a, "example.com", "ada", &ada.st.did).await;
     assert_eq!(finger(&w, ALIAS).await.status, StatusCode::OK);
 
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(4100)).await;
     assert_eq!(finger(&w, ALIAS).await.status, StatusCode::NOT_FOUND, "an unchecked domain vouches for nothing");
     assert_eq!(give(&w, &a, "example.com", "bob", &ada.st.did).await.status, StatusCode::FORBIDDEN);
 
