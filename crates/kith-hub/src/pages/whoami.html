@@ -5,8 +5,11 @@
 <title>Your account · {{BRAND}}</title>
 <style nonce="{{NONCE}}">{{STYLE}}
 .qr { display: block; width: 200px; height: 200px; margin: 4px auto 10px; border-radius: 8px; background: #fff; }
-#totp-box, #email-box { margin: 0 0 18px; padding: 14px 12px; border: 1px solid var(--line); border-radius: 10px; }
-#totp-box h2, #email-box h2 { font-size: 16px; margin: 0 0 6px; }
+#totp-box, #email-box, #links-box { margin: 0 0 18px; padding: 14px 12px; border: 1px solid var(--line); border-radius: 10px; }
+#totp-box h2, #email-box h2, #links-box h2 { font-size: 16px; margin: 0 0 6px; }
+#links-status:empty { display: none; }
+#links .email:last-child { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+.email .meta { font-size: 14px; color: var(--muted, inherit); word-break: break-word; }
 #totp-box p, #email-box p { font-size: 14px; }
 .email { margin: 0 0 12px; padding: 0 0 12px; border-bottom: 1px solid var(--line); }
 .email:last-child { border-bottom: 0; padding-bottom: 0; }
@@ -63,6 +66,11 @@
         </div>
       </div>
       <button id="email-start" class="secondary mt hidden" type="button">Add an email</button>
+    </div>
+    <div id="links-box" class="hidden">
+      <h2>Linked accounts</h2>
+      <div id="links"></div>
+      <div id="links-status" class="status" role="status" aria-live="polite"></div>
     </div>
     <div id="totp-box" class="hidden">
       <h2>Set up an authenticator app</h2>
@@ -159,6 +167,47 @@ if (D.signed_in) {
   };
   $("totp-confirm").onclick = confirmTotp;
   $("totp-code").onkeydown = (e) => { if (e.key === "Enter") confirmTotp(); };
+  // Provider accounts (spec 7.8.1): link one to sign in with it and to let apps see
+  // what it verified, such as a Discord account's server roles.
+  const linksSay = (text, kind = "") => { $("links-status").textContent = text; $("links-status").className = "status " + kind; };
+  for (const p of D.providers || []) {
+    $("links-box").classList.remove("hidden");
+    const box = document.createElement("div");
+    box.className = "email";
+    const head = document.createElement("div");
+    head.className = "addr";
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const a = p.attrs || {};
+    if (p.alias) {
+      const who = a.discord_name || a.discord_username || p.alias.slice(p.alias.indexOf("#") + 1);
+      head.textContent = p.name + ": " + who + (a.discord_username && a.discord_name ? " (@" + a.discord_username + ")" : "");
+      const bits = [];
+      if (a.discord_member === true) bits.push("In the server" + (a.discord_roles && a.discord_roles.length ? ", roles: " + a.discord_roles.join(", ") : ""));
+      if (a.discord_member === false) bits.push("Not in the server");
+      if (p.checked_at) bits.push("checked " + when(p.checked_at));
+      meta.textContent = bits.join("; ");
+    } else {
+      head.textContent = p.name;
+      meta.textContent = "Not linked. Link it to sign in with " + p.name + " too.";
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "secondary mt";
+    btn.textContent = p.alias ? "Unlink" : "Link " + p.name;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const r = p.alias
+        ? await postJSON("/v1/account/unlink", { alias: p.alias })
+        : await postJSON("/whoami/link/" + encodeURIComponent(p.id), {});
+      if (r.ok && r.body.url) return location.assign(r.body.url);
+      if (r.ok) return location.replace("/whoami");
+      btn.disabled = false;
+      linksSay(r.body.error_description || "That didn't work.", "error");
+    };
+    box.append(head, meta, btn);
+    $("links").append(box);
+  }
   // Email (spec 7.8.2): send a code, type it back; then choose whether people may find
   // you by it. The contact routes take this page's hub session.
   const api = async (method, url, body) => {

@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
+use axum::Json;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use rsa::pkcs1v15::{Signature, VerifyingKey};
@@ -45,8 +46,13 @@ pub const STATE_COOKIE: &str = "kith_upstream";
 pub const PENDING_TTL: i64 = 600;
 const JWKS_TTL: i64 = 3600;
 const JWKS_MIN_REFETCH: i64 = 60;
-/// Attributes the KEL and the login decide. No provider may assert them.
-const RESERVED_ATTRIBUTES: [&str; 4] = ["aliases", "aal", "work", "email_verified"];
+/// Attributes the KEL and the login decide, or that only a Discord server check
+/// sets. No provider may assert them through its `attributes` map.
+const RESERVED_ATTRIBUTES: [&str; 6] = ["aliases", "aal", "work", "email_verified", DISCORD_MEMBER, DISCORD_ROLES];
+/// Whether the account is in the configured Discord server, and its roles there.
+pub const DISCORD_MEMBER: &str = "discord_member";
+pub const DISCORD_ROLES: &str = "discord_roles";
+const DISCORD_API: &str = "https://discord.com/api/v10";
 const FACEBOOK_GRAPH_VERSION: &str = "v25.0";
 
 fn default_scope() -> String {
@@ -67,6 +73,47 @@ pub enum TokenRequest {
 
 fn is_post(t: &TokenRequest) -> bool {
     *t == TokenRequest::Post
+}
+
+/// How the provider proves who signed in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    /// A signed ID token, checked against the provider's JWKS.
+    #[default]
+    Oidc,
+    /// Plain OAuth 2.0 (Discord, GitHub): no ID token. The hub trusts the profile the
+    /// UserInfo endpoint returns over TLS for the access token it was just given.
+    Oauth2,
+}
+
+fn is_oidc(p: &Protocol) -> bool {
+    *p == Protocol::Oidc
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A Discord server whose membership and roles become attributes: `discord_member`
+/// (true or false) and `discord_roles` (role names, or ids for roles not named here).
+/// Needs the `guilds.members.read` scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscordGuild {
+    /// The server ("guild") id.
+    pub id: String,
+    /// Role ids to the names apps see, e.g. `{"123…": "mod"}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, String>,
+    /// Discord's API base, for a stand-in (default `https://discord.com/api/v10`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
+}
+
+impl DiscordGuild {
+    fn member_url(&self) -> String {
+        format!("{}/users/@me/guilds/{}/member", self.api.as_deref().unwrap_or(DISCORD_API), self.id)
+    }
 }
 
 /// An upstream OpenID Connect provider the hub accepts logins from.
@@ -101,6 +148,20 @@ pub struct Upstream {
     pub attributes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "is_post")]
     pub token_request: TokenRequest,
+    #[serde(default, skip_serializing_if = "is_oidc")]
+    pub protocol: Protocol,
+    /// The UserInfo member that names the account, for `oauth2` (Discord: `id`).
+    /// Default `sub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_claim: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discord_guild: Option<DiscordGuild>,
+    /// Keep the attributes last verified for an account linked to an identity, and add
+    /// them to that identity's tokens however it signs in, until it is unlinked or the
+    /// account signs in again (spec §7.8.1). Otherwise they come only with a login
+    /// through this provider.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remember: bool,
 }
 
 fn secure_url(u: &str) -> bool {
@@ -126,6 +187,10 @@ impl Upstream {
             userinfo_endpoint: None,
             attributes: BTreeMap::new(),
             token_request: TokenRequest::Post,
+            protocol: Protocol::Oidc,
+            subject_claim: None,
+            discord_guild: None,
+            remember: false,
         }
     }
 
@@ -150,7 +215,51 @@ impl Upstream {
             userinfo_endpoint: None,
             attributes: BTreeMap::new(),
             token_request: TokenRequest::Get,
+            protocol: Protocol::Oidc,
+            subject_claim: None,
+            discord_guild: None,
+            remember: false,
         }
+    }
+
+    /// Discord's OAuth 2.0 code flow, which has no ID token: the account is the `id`
+    /// from `/users/@me`. With `guild`, the hub also reads the account's membership
+    /// and roles in that server. Linked accounts are remembered, so a passkey sign-in
+    /// carries the Discord attributes too.
+    pub fn discord(
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        guild: Option<&str>,
+    ) -> Self {
+        let mut scope = "identify".to_string();
+        if guild.is_some() {
+            scope.push_str(" guilds.members.read");
+        }
+        Upstream {
+            id: "discord".into(),
+            name: Some("Discord".into()),
+            issuer: "https://discord.com".into(),
+            client_id: client_id.into(),
+            client_secret: Some(client_secret.into()),
+            scope,
+            authorization_endpoint: Some("https://discord.com/oauth2/authorize".into()),
+            token_endpoint: Some(format!("{DISCORD_API}/oauth2/token")),
+            jwks_uri: None,
+            userinfo_endpoint: Some(format!("{DISCORD_API}/users/@me")),
+            attributes: [("id", "discord_id"), ("username", "discord_username"), ("global_name", "discord_name")]
+                .into_iter()
+                .map(|(c, a)| (c.to_string(), a.to_string()))
+                .collect(),
+            token_request: TokenRequest::Post,
+            protocol: Protocol::Oauth2,
+            subject_claim: Some("id".into()),
+            discord_guild: guild.map(|id| DiscordGuild { id: id.into(), roles: BTreeMap::new(), api: None }),
+            remember: true,
+        }
+    }
+
+    fn subject_claim(&self) -> &str {
+        self.subject_claim.as_deref().unwrap_or("sub")
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -189,8 +298,36 @@ impl Upstream {
                 self.id
             );
         }
-        if !self.scope.split_whitespace().any(|s| s == "openid") {
-            anyhow::bail!("upstream {}: scope must include openid", self.id);
+        match self.protocol {
+            Protocol::Oidc if !self.scope.split_whitespace().any(|s| s == "openid") => {
+                anyhow::bail!("upstream {}: scope must include openid", self.id);
+            }
+            Protocol::Oauth2 => {
+                if self.authorization_endpoint.is_none()
+                    || self.token_endpoint.is_none()
+                    || self.userinfo_endpoint.is_none()
+                {
+                    anyhow::bail!(
+                        "upstream {}: oauth2 needs authorization_endpoint, token_endpoint and userinfo_endpoint",
+                        self.id
+                    );
+                }
+                if self.token_request == TokenRequest::Get {
+                    anyhow::bail!("upstream {}: oauth2 posts the code", self.id);
+                }
+            }
+            _ => {}
+        }
+        if let Some(g) = &self.discord_guild {
+            if g.id.is_empty() || !g.id.bytes().all(|b| b.is_ascii_digit()) {
+                anyhow::bail!("upstream {}: discord_guild id must be digits", self.id);
+            }
+            if !self.scope.split_whitespace().any(|s| s == "guilds.members.read") {
+                anyhow::bail!("upstream {}: discord_guild needs the guilds.members.read scope", self.id);
+            }
+            if g.api.as_deref().is_some_and(|u| !secure_url(u)) {
+                anyhow::bail!("upstream {}: discord_guild api must be https or loopback http", self.id);
+            }
         }
         for (claim, attr) in &self.attributes {
             if claim.is_empty() || attr.is_empty() || RESERVED_ATTRIBUTES.contains(&attr.as_str()) {
@@ -224,6 +361,14 @@ impl Upstream {
                 _ => {}
             }
         }
+        // Set by the hub's own server check, never by a claim map (see RESERVED_ATTRIBUTES).
+        if self.discord_guild.is_some() {
+            for k in [DISCORD_MEMBER, DISCORD_ROLES] {
+                if let Some(v @ (Value::Bool(_) | Value::Array(_))) = claims.get(k) {
+                    out.insert(k.into(), v.clone());
+                }
+            }
+        }
         out
     }
 
@@ -251,6 +396,9 @@ struct Pending {
     verifier: String,
     nonce: String,
     did: Option<String>,
+    /// Set when the account page started this trip: link the account to this
+    /// identity instead of signing in.
+    link: Option<String>,
     created: i64,
 }
 
@@ -481,6 +629,17 @@ impl Hub {
             p.token_endpoint.clone(),
             p.jwks_uri.clone(),
         );
+        if p.protocol == Protocol::Oauth2 {
+            // validate() made sure all three are set; there is no discovery to ask.
+            let meta = Meta {
+                authorization_endpoint: p.authorization_endpoint.clone().unwrap_or_default(),
+                token_endpoint: p.token_endpoint.clone().unwrap_or_default(),
+                jwks_uri: String::new(),
+                userinfo_endpoint: p.userinfo_endpoint.clone(),
+            };
+            self.upstream.lock().unwrap().meta.insert(p.id.clone(), meta.clone());
+            return Ok(meta);
+        }
         // UserInfo is only looked up when the provider is trusted for attributes.
         let wants_userinfo = !p.attributes.is_empty() && p.userinfo_endpoint.is_none();
         let meta = match configured {
@@ -606,6 +765,9 @@ impl Hub {
                 v["error"].as_str().unwrap_or(status.as_str())
             )));
         }
+        if p.protocol == Protocol::Oauth2 {
+            return self.oauth2_profile(p, meta, &v).await;
+        }
         let token = v["id_token"]
             .as_str()
             .ok_or_else(|| unavailable("token response has no id_token".into()))?;
@@ -652,6 +814,76 @@ impl Hub {
             }
         }
         Ok(claims)
+    }
+
+    /// Plain OAuth 2.0: the account is whoever UserInfo says the fresh access token
+    /// belongs to. It came from the token endpoint over TLS for a PKCE-bound code, so
+    /// it is this browser's. Its subject is copied to `sub`.
+    async fn oauth2_profile(&self, p: &Upstream, meta: &Meta, token: &Value) -> ApiResult<Value> {
+        let unavailable =
+            |e: String| ApiError(StatusCode::BAD_GATEWAY, "upstream_error".into(), e, None);
+        let access_token = token["access_token"]
+            .as_str()
+            .ok_or_else(|| unavailable("token response has no access_token".into()))?;
+        let endpoint = meta.userinfo_endpoint.as_deref().unwrap_or_default();
+        let mut info = self
+            .upstream_userinfo(endpoint, access_token)
+            .await
+            .map_err(|e| unavailable(format!("could not read the account: {e}")))?;
+        let Some(obj) = info.as_object_mut() else {
+            return Err(unavailable("the account profile is not an object".into()));
+        };
+        let sub = claim_str(obj.get(p.subject_claim()).unwrap_or(&Value::Null))
+            .ok_or_else(|| ApiError::unauthorized(format!("{} profile has no account id", p.display_name())))?;
+        obj.insert("sub".into(), Value::String(sub));
+        // Only the server check below may set these.
+        obj.remove(DISCORD_MEMBER);
+        obj.remove(DISCORD_ROLES);
+        if let Some(g) = &p.discord_guild {
+            match self.discord_member(g, access_token).await {
+                Ok(Some((member, roles))) => {
+                    obj.insert(DISCORD_MEMBER.into(), Value::Bool(member));
+                    obj.insert(DISCORD_ROLES.into(), json!(roles));
+                }
+                Ok(None) => {}
+                // The login stands; the token just says nothing about the server.
+                Err(e) => tracing::warn!(upstream = %p.id, exception.message = %format_args!("{e:#}"), "Discord server check failed"),
+            }
+        }
+        Ok(info)
+    }
+
+    /// Whether the token's account is in the server, and its roles there (named
+    /// where the config names them). `Ok(None)` when Discord would not say.
+    async fn discord_member(
+        &self,
+        g: &DiscordGuild,
+        access_token: &str,
+    ) -> anyhow::Result<Option<(bool, Vec<String>)>> {
+        let r = self
+            .http
+            .get(g.member_url())
+            .bearer_auth(access_token)
+            .send_traced()
+            .await?;
+        // 404 is "Unknown Guild": Discord's answer when the account is not a member.
+        if r.status() == StatusCode::NOT_FOUND {
+            return Ok(Some((false, vec![])));
+        }
+        if !r.status().is_success() {
+            anyhow::bail!("server member lookup answered {}", r.status());
+        }
+        let m: Value = r.json().await?;
+        let roles = m["roles"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r.as_str())
+                    .map(|id| g.roles.get(id).cloned().unwrap_or_else(|| id.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Some((true, roles)))
     }
 
     async fn upstream_userinfo(&self, endpoint: &str, access_token: &str) -> anyhow::Result<Value> {
@@ -749,26 +981,42 @@ pub async fn start(
             )
         }
     };
+    let did = q.get("did").cloned().filter(|d| !d.is_empty());
+    to_provider(&h, &p, &meta, request_id, did, None)
+}
+
+/// Send the browser to the provider, remembering what to do when it comes back.
+fn to_provider(
+    h: &Hub,
+    p: &Upstream,
+    meta: &Meta,
+    request_id: String,
+    did: Option<String>,
+    link: Option<String>,
+) -> Response {
     let (state, nonce) = (random_id(), random_id());
     let verifier = format!("{}{}", random_id(), random_id());
+    let challenge = b64u(sha256(verifier.as_bytes()));
+    let oidc = p.protocol == Protocol::Oidc;
     let url = with_params(
         &meta.authorization_endpoint,
         &[
             ("response_type", Some("code")),
             ("client_id", Some(&p.client_id)),
-            ("redirect_uri", Some(&h.upstream_callback(&p))),
+            ("redirect_uri", Some(&h.upstream_callback(p))),
             ("scope", Some(&p.scope)),
             ("state", Some(&state)),
-            ("nonce", Some(&nonce)),
-            ("code_challenge", Some(&b64u(sha256(verifier.as_bytes())))),
+            ("nonce", oidc.then_some(nonce.as_str())),
+            ("code_challenge", Some(&challenge)),
             ("code_challenge_method", Some("S256")),
+            // Discord asks again each time instead of passing straight through.
+            ("prompt", (!oidc && link.is_some()).then_some("consent")),
         ],
     );
     {
         let mut u = h.upstream.lock().unwrap();
         let t = now();
         u.pending.retain(|_, x| x.created + PENDING_TTL > t);
-        let did = q.get("did").cloned().filter(|d| !d.is_empty());
         u.pending.insert(
             state.clone(),
             Pending {
@@ -777,13 +1025,14 @@ pub async fn start(
                 verifier,
                 nonce,
                 did,
+                link,
                 created: t,
             },
         );
     }
     let mut r = Redirect::to(&url).into_response();
     r.headers_mut()
-        .insert(header::SET_COOKIE, state_cookie(&h, &state, PENDING_TTL));
+        .insert(header::SET_COOKIE, state_cookie(h, &state, PENDING_TTL));
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
@@ -845,6 +1094,9 @@ async fn finish(
     let Some(code) = q.get("code") else {
         return expired();
     };
+    if let Some(did) = pending.link.clone() {
+        return link_finish(h, &p, code, &pending, &did).await;
+    }
     let Some(ar) = h.store.request(&pending.request_id).ok().flatten() else {
         return expired();
     };
@@ -912,6 +1164,9 @@ async fn finish(
         alias: alias.clone(),
     };
     let attrs = p.attributes_from(&claims);
+    if p.remember && h.store.provider_link(&alias).ok().flatten().as_deref() == Some(did.as_str()) {
+        let _ = h.store.put_provider_attrs(&alias, &did, &attrs, now());
+    }
     let a = match h.authenticate(&did, "", &[factor]) {
         Ok(a) => crate::Authn {
             attrs: attrs.clone(),
@@ -938,6 +1193,132 @@ async fn finish(
     };
     crate::oidc::login_page(h, &pending.request_id, &ar, Some((&fed, &name)))
         .unwrap_or_else(expired)
+}
+
+/// The end of a trip the account page started: link the provider account the browser
+/// signed in as to `did`, then go back to the account page.
+async fn link_finish(h: &Arc<Hub>, p: &Upstream, code: &str, pending: &Pending, did: &str) -> Response {
+    let name = p.display_name();
+    let failed = |status, msg: String| pages::message(status, "Not linked", &msg);
+    let meta = match h.upstream_meta(p).await {
+        Ok(m) => m,
+        Err(e) => return failed(StatusCode::BAD_GATEWAY, format!("{name} can't be reached right now ({e}).")),
+    };
+    let claims = match h.upstream_exchange(p, &meta, code, pending).await {
+        Ok(c) => c,
+        Err(e) => return failed(e.0, format!("{name} could not be verified: {}", e.2)),
+    };
+    let alias = p.alias(&claim_str(&claims["sub"]).unwrap_or_default());
+    match h.store.provider_link(&alias) {
+        Ok(Some(other)) if other != did => {
+            return failed(
+                StatusCode::CONFLICT,
+                format!("This {name} account is already linked to another Kith identity. Unlink it there first."),
+            )
+        }
+        Ok(_) => {}
+        Err(e) => return failed(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+    // One account per provider: linking another replaces the one linked before.
+    if let Ok(mine) = h.store.provider_links_of(did) {
+        let prefix = format!("{}#", p.issuer);
+        for old in mine.iter().filter(|a| a.starts_with(&prefix) && **a != alias) {
+            let _ = h.store.del_provider_link(old);
+        }
+    }
+    if let Err(e) = h.store.put_provider_link(&alias, did) {
+        return failed(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    if p.remember {
+        let _ = h.store.put_provider_attrs(&alias, did, &p.attributes_from(&claims), now());
+    }
+    let mut r = Redirect::to("/whoami").into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `POST /whoami/link/{id}`: the account page's "Link" button. The reply is
+/// `{"url"}`, the provider's authorization URL, with the state cookie; the page sends
+/// the browser there (a form could not: the page's CSP keeps forms on this origin).
+/// The browser comes back to the usual callback, which links the account.
+pub async fn link_start(State(h): State<Arc<Hub>>, Path(id): Path<String>, headers: HeaderMap) -> ApiResult<Response> {
+    let st = crate::account::device_session(&h, &headers)?;
+    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(crate::orgreq::issuer_origin(&h.cfg.issuer)) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "forbidden".into(), "start linking from your account page".into(), None));
+    }
+    let p = h.upstream(&id).cloned().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "not_found".into(), "this hub doesn't accept that sign-in method".into(), None))?;
+    let meta = h.upstream_meta(&p).await.map_err(|e| {
+        ApiError(StatusCode::BAD_GATEWAY, "upstream_error".into(), format!("{} can't be reached right now ({e})", p.display_name()), None)
+    })?;
+    let mut r = to_provider(&h, &p, &meta, String::new(), None, Some(st.did));
+    let url = r.headers_mut().remove(header::LOCATION).and_then(|v| v.to_str().ok().map(String::from)).unwrap_or_default();
+    let cookie = r.headers_mut().remove(header::SET_COOKIE);
+    let mut out = Json(json!({"url": url})).into_response();
+    if let Some(c) = cookie {
+        out.headers_mut().insert(header::SET_COOKIE, c);
+    }
+    out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+pub struct UnlinkReq {
+    alias: String,
+}
+
+/// `POST /v1/account/unlink {"alias"}`: forget a provider account the hub linked (at
+/// sign-up or from the account page). Links in the identity's own log are removed with
+/// `kith alias unlink`. Sessions that came through the account end.
+pub async fn unlink(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req): Json<UnlinkReq>) -> ApiResult<Json<Value>> {
+    let st = crate::account::device_session(&h, &headers)?;
+    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(crate::orgreq::issuer_origin(&h.cfg.issuer)) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "forbidden".into(), "a change made with the hub session must come from the hub's own pages".into(), None));
+    }
+    if h.store.provider_link(&req.alias)?.as_deref() != Some(st.did.as_str()) {
+        return Err(ApiError::bad("not_linked", "the hub keeps no such link for this identity"));
+    }
+    h.store.del_provider_link(&req.alias)?;
+    Ok(Json(json!({"unlinked": req.alias})))
+}
+
+/// Attributes the hub remembers for `did`'s linked accounts at providers that keep
+/// them. Where two accounts say the same key, the first alias in order wins.
+pub(crate) fn remembered(h: &Hub, did: &str) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (alias, attrs) in h.store.provider_attrs_of(did).unwrap_or_default() {
+        let Some((issuer, _)) = alias.split_once('#') else { continue };
+        let keeps = h.cfg.upstreams.iter().any(|u| u.remember && u.issuer == issuer);
+        // Still linked here: an unlink drops the attributes with the link.
+        if keeps && h.store.provider_link(&alias).ok().flatten().as_deref() == Some(did) {
+            for (k, v) in attrs {
+                out.entry(k).or_insert(v);
+            }
+        }
+    }
+    out
+}
+
+/// What the account page shows about providers an identity can link.
+pub(crate) fn linkable(h: &Hub, did: &str) -> Value {
+    let held = h.store.provider_links_of(did).unwrap_or_default();
+    let attrs: HashMap<String, (Map<String, Value>, i64)> = h
+        .store
+        .provider_attrs_full(did)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(a, m, t)| (a, (m, t)))
+        .collect();
+    json!(h
+        .cfg
+        .upstreams
+        .iter()
+        .map(|u| {
+            let prefix = format!("{}#", u.issuer);
+            let alias = held.iter().find(|a| a.starts_with(&prefix));
+            let (seen, checked) = alias.and_then(|a| attrs.get(a)).map_or((Map::new(), 0), |(m, t)| (m.clone(), *t));
+            json!({"id": u.id, "name": u.display_name(), "alias": alias, "attrs": seen, "checked_at": checked})
+        })
+        .collect::<Vec<_>>())
 }
 
 /// What discovery and the login page say about the configured providers.

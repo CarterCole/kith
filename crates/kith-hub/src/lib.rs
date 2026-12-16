@@ -20,6 +20,7 @@
 //! | `GET  /oauth/userinfo`                    | OIDC userinfo                                   |
 //! | `GET  /oauth/logout`                      | RP-initiated logout                             |
 //! | `GET, POST /whoami`                       | the account page, and its passkey sign-in (see [`account`]) |
+//! | `POST /whoami/link/{id}`, `POST /v1/account/unlink` | link a provider account (Discord) to the signed-in identity from the account page, or unlink it (session) |
 //! | `POST /v1/account/totp`, `/v1/account/totp/confirm` | set up an authenticator app from the account page (session) |
 //! | `GET  /login`                             | redirects to `/whoami`                          |
 //! | `GET/PUT /v1/kel/{did}`                   | fetch / append a key event log                  |
@@ -1093,8 +1094,12 @@ impl Hub {
         let (mut m, mut attrs, mut provenance, mut max_age) = resolve(&kel_attrs)?;
         // Upstream attributes only fill gaps: they never replace what the directory
         // or the KEL says. Group rules see them, so memberships are worked out again.
-        let extra: Vec<_> = a
-            .attrs
+        // A linked account the hub remembers (spec §7.8.1) fills in behind this login's.
+        let mut upstream_attrs = a.attrs.clone();
+        for (k, v) in upstream::remembered(self, &a.st.did) {
+            upstream_attrs.entry(k).or_insert(v);
+        }
+        let extra: Vec<_> = upstream_attrs
             .iter()
             .filter(|(k, _)| !attrs.contains_key(*k))
             .collect();
@@ -1764,6 +1769,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/admin/orgs", get(orgreq::page))
         .route("/", get(home))
         .route("/whoami", get(account::page).post(account::login))
+        .route("/whoami/link/{id}", post(upstream::link_start))
+        .route("/v1/account/unlink", post(upstream::unlink))
         .route("/v1/account/totp", post(account::totp_enroll))
         .route("/v1/account/totp/confirm", post(account::totp_confirm))
         .route(

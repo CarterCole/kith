@@ -135,7 +135,7 @@ kith device join --hub https://hub.example --tpm     # Linux, built with --featu
 kith keys new-manage --tpm                   # a manage key in the TPM, behind a PIN; prints its did:key
 kith rotate --manage did:key:zDn… --manage laptop --manage-threshold 1   # where the recovery keys are: either may manage
 kith hub serve --bundle bundle.json --clients clients.json   # run a hub (+ OIDC clients)
-kith hub serve --upstreams upstreams.json    # also accept "Sign in with Telegram"
+kith hub serve --upstreams upstreams.json    # also accept "Sign in with Telegram" or Discord (spec §7.8)
 kith hub serve --registration-token "$TOKEN" # let apps register themselves (RFC 7591)
 kith hub serve --signup                      # let anyone create an account at /signup (a passkey)
                                              # /whoami: sign in with that passkey, see your identity
