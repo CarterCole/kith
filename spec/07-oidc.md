@@ -702,9 +702,31 @@ from its claim to the Kith attribute it becomes:
   only for a provider you would trust with every rule that reads it.
 - If UserInfo cannot be reached, the login continues with the ID token's claims only.
 
+**Linking from the account page.** A provider account can also be linked from
+`/whoami`, with a session that rests on one of the identity's devices (not on a
+provider login or a code alone):
+
+```
+Page     POST /whoami/link/{id}            (hub session cookie, the hub's own Origin)
+Hub      200 {"url": <authorization URL>}  Set-Cookie: kith_upstream=<state>
+Browser  goes to the provider, signs in, comes back to /oauth/upstream/{id}/callback
+Hub      verifies the account as above, links it, 303 → /whoami
+```
+
+- The hub keeps such a link itself, like one made at sign-up (§7.11), not in the KEL.
+  `kith alias link` is still the way to put a link in the log.
+- One account per provider per identity: linking another replaces the first.
+- An account the hub already links to another identity is refused (409). Unlink it
+  there first.
+- `POST /v1/account/unlink {"alias"}` (same session and Origin rules) removes a link
+  the hub keeps, with any remembered attributes. Sessions that came through the account
+  end, as with `alias_unlink`.
+- The page lists each configured provider in `providers`: `id`, `name`, the linked
+  `alias` or `null`, the remembered `attrs`, and `checked_at`.
+
 Not yet implemented:
 - Signed or encrypted UserInfo responses (`application/jwt`).
-- Linking from the browser. Today the alias is linked with the CLI.
+- Linking from the browser for links in the KEL: the page links in the hub only.
 - The API challenge flow (§2.3). Upstream login works through the login page only.
 - Telegram's popup JS library and native SDKs. The hub uses the redirect flow.
 
@@ -775,7 +797,59 @@ rather than put it in a URL. `sub` is per app (`subject_types_supported: ["pairw
 Register `{hub issuer}/oauth/upstream/facebook/callback` as a redirect URI.
 
 Tested against a stand-in that exchanges codes the same way. Not yet run against
-Facebook itself. Providers without ID tokens (GitHub, X, Discord) are not supported.
+Facebook itself.
+
+**Plain OAuth 2.0 providers (Discord).** `"protocol": "oauth2"` is for a provider that
+issues no ID token. The hub runs the same code flow (PKCE, `state`, no `nonce`), then
+calls `userinfo_endpoint` with the access token it was just given. The account is that
+profile's `subject_claim` (default `sub`). No discovery is fetched, so
+`authorization_endpoint`, `token_endpoint` and `userinfo_endpoint` are all required,
+and the code is always posted.
+
+The evidence is weaker than a signed ID token: the hub trusts the profile API over TLS,
+for a token bound to this browser's PKCE code, and nothing it keeps can be shown to a
+third party. The login is AAL1 `fed` as in §7.8, and an attestation from such a login
+names the account the profile API returned.
+
+`Upstream::discord(client_id, client_secret, guild)` is the preset; as a JSON entry:
+
+```json
+{
+  "id": "discord", "name": "Discord",
+  "issuer": "https://discord.com",
+  "client_id": "<application id>", "client_secret": "<client secret>",
+  "scope": "identify guilds.members.read",
+  "authorization_endpoint": "https://discord.com/oauth2/authorize",
+  "token_endpoint": "https://discord.com/api/v10/oauth2/token",
+  "userinfo_endpoint": "https://discord.com/api/v10/users/@me",
+  "protocol": "oauth2", "subject_claim": "id",
+  "attributes": { "id": "discord_id", "username": "discord_username", "global_name": "discord_name" },
+  "discord_guild": { "id": "<server id>", "roles": { "<role id>": "mod" } },
+  "remember": true
+}
+```
+
+- The alias is `https://discord.com#<user id>`.
+- **Server membership.** With `discord_guild`, the hub also asks Discord for the
+  account's membership in that server (`GET /users/@me/guilds/{id}/member`, scope
+  `guilds.members.read`). It sets `discord_member` (`true`, or `false` on Discord's 404)
+  and `discord_roles`, a list of role names from `roles`, or role ids for roles not
+  named there. Group rules can match on them: `principal has discord_roles &&
+  principal.discord_roles.contains("mod")`. If Discord does not answer, both are left
+  out. Only this check sets them: no `attributes` entry may name them, and the hub
+  drops them from the profile.
+- **Remembered attributes.** With `remember: true`, the hub keeps what it last verified
+  for a linked account (at linking, and at each sign-in through the provider) and adds
+  it to every token of that identity, however it signs in. These fill gaps the same
+  way login attributes do, and go with the link when it is unlinked. They are as old
+  as `checked_at` on the account page: someone who leaves the server keeps
+  `discord_member: true` until they sign in with Discord or link again.
+- Register `{hub issuer}/oauth/upstream/discord/callback` as a redirect in the Discord
+  application's OAuth2 settings.
+
+Tested against a stand-in Discord (`crates/kith-hub/tests/discord.rs`). Not yet run
+against Discord itself. GitHub and X would fit the same `oauth2` entry without a
+preset.
 
 ### 7.8.2 Verified contacts (email and phone)
 

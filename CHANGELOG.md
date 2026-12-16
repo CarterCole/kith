@@ -4,6 +4,24 @@ Kith is a draft. The format will change until v1, so entries record what changed
 behaviour, not a promise about compatibility. Versions follow the workspace version in
 `Cargo.toml`.
 
+## Unreleased
+
+### Added
+
+- **Discord sign-in and server roles** (spec §7.8.1). Upstreams take `"protocol":
+  "oauth2"` for providers with no ID token: the hub runs the code flow with PKCE and
+  reads the account from `userinfo_endpoint`. `Upstream::discord(client_id, secret,
+  guild)` is the preset. With `discord_guild`, the hub also reads the account's
+  membership and roles in that server as `discord_member` and `discord_roles`, which
+  group rules can match on; no claim map can set them. With `remember: true` the hub
+  keeps what it last verified for a linked account and adds it to that identity's
+  tokens however it signs in.
+- **Link and unlink from the account page.** `/whoami` lists the hub's providers and
+  links one with `POST /whoami/link/{id}` (device session, the hub's own `Origin`); `POST
+  /v1/account/unlink` removes a hub-kept link with its remembered attributes and ends
+  the sessions that came through it. One account per provider per identity; an account
+  linked to another identity is refused (409).
+
 ## 0.8.0 (2026-12-13)
 
 ### Added

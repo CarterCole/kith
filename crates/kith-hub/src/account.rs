@@ -89,6 +89,8 @@ pub async fn page(State(h): State<Arc<Hub>>, headers: HeaderMap) -> Response {
         "email": h.store.contacts_of(&st.did).ok().and_then(|cs| cs.into_iter().find(|c| c.address.starts_with("mailto:")).map(|c| c.address.trim_start_matches("mailto:").to_string())),
         "work": h.store.work_for(&st.did).ok().flatten().map_or(0, |(bits, _)| bits),
         "linked": linked,
+        // Providers the page offers to link, with what each last verified (§7.8.1).
+        "providers": crate::upstream::linkable(&h, &st.did),
         "totp": h.store.totp(&st.did).ok().flatten().is_some_and(|r| r.confirmed),
     }))
 }
@@ -96,7 +98,7 @@ pub async fn page(State(h): State<Arc<Hub>>, headers: HeaderMap) -> Response {
 /// The session behind this request, if it may change the identity's sign-in factors:
 /// it rests on one of the identity's devices. A sign-in through a provider alone, or
 /// through a one-time code alone, may not choose a second factor for the account.
-fn device_session(h: &Hub, headers: &HeaderMap) -> ApiResult<KeyState> {
+pub(crate) fn device_session(h: &Hub, headers: &HeaderMap) -> ApiResult<KeyState> {
     let (s, st) = current(h, headers).ok_or_else(|| ApiError::unauthorized("sign in on the account page first"))?;
     if s.authn.dev.is_none() {
         return Err(ApiError(
