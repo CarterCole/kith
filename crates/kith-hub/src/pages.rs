@@ -9,6 +9,7 @@ const STYLE: &str = include_str!("pages/style.css");
 const LOGIN: &str = include_str!("pages/login.html");
 const ENROLL: &str = include_str!("pages/enroll.html");
 const SIGNUP: &str = include_str!("pages/signup.html");
+const LINK: &str = include_str!("pages/link.html");
 const MESSAGE: &str = include_str!("pages/message.html");
 const CONSENT: &str = include_str!("pages/consent.html");
 const LOGOUT: &str = include_str!("pages/logout.html");
@@ -88,6 +89,10 @@ pub fn enroll(data: Value) -> Response {
 
 pub fn signup(data: Value) -> Response {
     render(StatusCode::OK, SIGNUP, &data)
+}
+
+pub fn link(data: Value) -> Response {
+    render(StatusCode::OK, LINK, &data)
 }
 
 pub fn message(status: StatusCode, title: &str, text: &str) -> Response {

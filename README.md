@@ -167,6 +167,7 @@ kith finger ada@example.com                  # find it through the hub's WebFing
 kith whoami --full                           # your log, devices, sessions and recovery state; the paper keys this machine holds
 curl https://hub.example/v1/profile/did:kith:…   # the public view: what the log makes public, no token
 kith hub serve --email-from no-reply@example.com --sms-from +15555550199   # send codes with SES and End User Messaging (build with --features aws)
+kith hub serve --email-from no-reply@example.com --magic-links             # the login page can also email a one-use sign-in link to a verified address
 ```
 
 **Any existing app, through OpenID Connect** ([spec](spec/07-oidc.md))

@@ -14,6 +14,7 @@
     <label for="identifier">Email or {{BRAND}} identity</label>
     <input id="identifier" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256">
     <button id="identify" class="primary" type="submit">Continue</button>
+    <button id="magic" class="secondary hidden" type="button">Email me a sign-in link</button>
   </form>
   <div id="identify-or" class="or mt">or</div>
   <div class="stack">
@@ -84,7 +85,7 @@ if (D.phone && phoneByDefault) {
 }
 
 function busy(on) {
-  for (const id of ["passkey", "wallet", "continue", "phone", "identify"]) $(id).disabled = on;
+  for (const id of ["passkey", "wallet", "continue", "phone", "identify", "magic"]) $(id).disabled = on;
   for (const b of $("upstreams").children) b.disabled = on;
 }
 
@@ -132,6 +133,24 @@ $("identify-form").onsubmit = async (e) => {
     busy(false);
   }
 };
+// A link to a verified address, opened in this browser (spec 7.4.2).
+if (D.magic_link) {
+  $("magic").classList.remove("hidden");
+  $("magic").onclick = async () => {
+    const email = $("identifier").value.trim();
+    if (!email.includes("@")) { status("Enter your email address.", "error"); $("identifier").focus(); return; }
+    busy(true);
+    try {
+      const r = await postJSON("/oauth/login/email", { request_id: D.request_id, email });
+      if (r.ok) status("If " + email + " is verified on an account, a sign-in link is on its way. Open it in this browser.", "ok");
+      else status(r.status === 429 ? "Too many links asked for. Wait a few minutes, then try again." : r.body.error_description || "Couldn't send a link. Try again.", "error");
+    } catch {
+      status("Couldn't reach {{BRAND}}. Try again.", "error");
+    } finally {
+      busy(false);
+    }
+  };
+}
 if (D.hint) {
   $("identifier").value = D.hint.identifier;
   if (D.hint.did) found(D.hint.did, D.hint.credentials);

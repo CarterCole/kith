@@ -175,6 +175,12 @@
     with Discord, link it from the account page, and the account's membership and roles
     in one server as `discord_member` and `discord_roles`, remembered for the identity.
     Tested against a stand-in Discord, not yet against Discord.
+  - Sign-in links ([spec §7.4.2](../spec/07-oidc.md)): with `kith hub serve --magic-links`
+    the login page emails a one-use link to a verified address. It works only in the
+    browser that asked, signs in at assurance level 1 (`amr` `["email"]`) and ends when
+    the address leaves the identity; a mailbox alone does not open the account page.
+    The code email also carries a link that fills the code in on the account page.
+    Tested in process; not yet in a browser or through SES.
   - Verified contacts ([spec §7.8.2](../spec/07-oidc.md)): an identity proves an email
     address or phone number with a six-digit code (`kith contact add`, `confirm`).
     Private by default: an app gets it only with the user's agreement to its `email`
@@ -426,6 +432,9 @@
   - No continuity proof yet. A chain of verifications, each also signed by the
     identity, could show "held without a break since T", and a new holder would start
     from zero.
+  - Sign-in links: no hub-wide cap on links sent, a link can't be redeemed from the
+    phone that received it for a laptop that asked (it needs the same browser), and
+    the SES account is still in the sandbox, so only verified recipients get mail.
   - `kith resolve` does not follow public contacts, an app cannot ask for a check
     during sign-in, and verification is CLI only.
   - Userinfo finds a pairwise client's identity by scanning every KEL.
