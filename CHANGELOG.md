@@ -6,6 +6,8 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
 
 ## Unreleased
 
+_Next release: 0.9.0._
+
 ### Changed
 
 - **Published on crates.io.** `kith-core`, `kith-hub` and `kith-cli` carry the metadata
