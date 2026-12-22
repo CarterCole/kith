@@ -6,6 +6,12 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
 
 ## Unreleased
 
+### Changed
+
+- **Published on crates.io.** `kith-core`, `kith-hub` and `kith-cli` carry the metadata
+  and path-dependency versions crates.io needs, and the release workflow publishes them
+  after the GitHub release. Install with `cargo install kith-cli`.
+
 ### Added
 
 - **Discord sign-in and server roles** (spec §7.8.1). Upstreams take `"protocol":

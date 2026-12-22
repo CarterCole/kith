@@ -10,7 +10,11 @@
 # has to match the workspace version in Cargo.toml, which is what
 # `kith --version` prints.
 #
-# Needs two repository secrets, each the private half of an SSH deploy key with
+# It also publishes kith-core, kith-hub and kith-cli to crates.io (`cargo install kith-cli`),
+# after the GitHub release succeeded. A published version cannot be replaced, only yanked.
+#
+# Needs the repository secret CARGO_REGISTRY_TOKEN (a crates.io token scoped to publish-new
+# and publish-update for these three crates) and two more, each the private half of an SSH deploy key with
 # write access to one repository and nothing else:
 #   HOMEBREW_TAP_DEPLOY_KEY  CarterCole/homebrew-tap
 #   APT_REPO_DEPLOY_KEY      CarterCole/apt
@@ -175,3 +179,23 @@ jobs:
             git pull --rebase
           done
           exit 1
+
+  # Last, because a crates.io version is permanent. cargo waits for each crate to
+  # appear in the index before the next one, which depends on it.
+  crates:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          for crate in kith-core kith-hub kith-cli; do
+            cargo publish -p "$crate" --locked
+          done
