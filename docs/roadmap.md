@@ -182,6 +182,10 @@
     the hub vouches for the upstream account a login really came through, with shared
     vectors (`attestations.json`) in Rust, JS and Python. A Facebook preset uses its OIDC
     code + PKCE flow. Tested against a stand-in provider, not yet against Facebook.
+  - Discord as a plain OAuth 2.0 provider ([spec §7.8.1](../spec/07-oidc.md)): sign in
+    with Discord, link it from the account page, and the account's membership and roles
+    in one server as `discord_member` and `discord_roles`, remembered for the identity.
+    Tested against a stand-in Discord, not yet against Discord.
   - Verified contacts ([spec §7.8.2](../spec/07-oidc.md)): an identity proves an email
     address or phone number with a six-digit code (`kith contact add`, `confirm`).
     Private by default: an app gets it only with the user's agreement to its `email`
@@ -362,9 +366,10 @@
   attribute. Sign-up is open to anyone who reaches the
   hub and is only rate limited per address ([spec §7.11](../spec/07-oidc.md)).
 - **Provider sign-up.** Links made at sign-up live in the hub's store, not the identity's
-  log, and can't be removed or added to from a session. Attributes (name, email) are
-  not kept after the session that brought them. GitHub and Facebook aren't OpenID
-  Connect and need adapters; Apple needs a generated client secret.
+  log; the account page can link and unlink them. Attributes (name, email) are kept
+  only for providers with `remember` (Discord). GitHub would fit the plain `oauth2`
+  entry but has no preset; Facebook's per-app id still has to be found by a failed
+  login before a KEL link; Apple needs a generated client secret.
 - **Work.** `work` is a cost score, not proof of a person, and GPUs buy it cheaply.
   There is no JS or Python helper for mining or checking yet, and no per-hub
   difficulty policy, such as requiring N bits to sign up.
@@ -413,11 +418,13 @@
   the front-channel sign-out page is tested in process only. The wallet button on the login page has not been
   tested in a browser (the server path is tested). The Grafana config in §7.9 has not
   been tried against a real Grafana.
-- **Account attestations.** Only providers with signed ID tokens: GitHub, X and Discord
-  would need a plain OAuth path, where the hub trusts a profile API over TLS. Attestations
-  go to the client that asked; there is no form a third party can check (`aud` is the
-  client). Linking still happens from the CLI, so a user first has to fail a login to
-  learn their per-app Facebook id.
+- **Account attestations.** Plain OAuth providers (Discord, §7.8.1) rest on a profile
+  API over TLS, not a signed ID token. Attestations go to the client that asked; there
+  is no form a third party can check (`aud` is the client). The account page links
+  accounts in the hub, not in the KEL; a KEL link still needs the CLI.
+- **Discord.** Tested against a stand-in only. Remembered server roles are only as
+  fresh as the last Discord sign-in or link: the hub keeps no Discord token to check
+  again, and no bot reads the server.
 - **Verified contacts.**
   - The AWS path builds and is not yet tested against AWS: no SES identity or SMS
     origination number has been set up for it.

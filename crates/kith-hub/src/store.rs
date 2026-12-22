@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Map, json, Value};
 
 use kith_core::keys::{KeyType, LocalSigner};
 use kith_core::util::{b64u, b64u_decode, now, sha256};
@@ -38,6 +38,9 @@ pub const FILE: &str = "hub.sqlite";
 pub const MAX_CREDENTIALS: i64 = 20;
 /// How long a sign-in request may sit on the login or consent page.
 pub const REQUEST_TTL: i64 = 900;
+
+/// A linked account's alias, what its provider last verified, and when.
+pub(crate) type Remembered = (String, Map<String, Value>, i64);
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -60,6 +63,8 @@ CREATE INDEX IF NOT EXISTS namespace_names_did ON namespace_names (did);
 CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, window_secs INTEGER NOT NULL, count INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS handles (handle TEXT PRIMARY KEY, did TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_links (alias TEXT PRIMARY KEY, did TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_attrs (alias TEXT PRIMARY KEY, did TEXT NOT NULL, attrs TEXT NOT NULL, checked_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS provider_attrs_did ON provider_attrs (did);
 CREATE TABLE IF NOT EXISTS passkey_credentials (did TEXT NOT NULL, credential_id TEXT NOT NULL, device_id TEXT NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY (did, credential_id));
 CREATE TABLE IF NOT EXISTS work (did TEXT PRIMARY KEY, bits INTEGER NOT NULL, nonce INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS org_drafts (id TEXT PRIMARY KEY, org TEXT NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
@@ -899,8 +904,43 @@ impl Store {
                 "DELETE FROM provider_links WHERE alias = ?1",
                 params![alias],
             )?;
+            c.execute("DELETE FROM provider_attrs WHERE alias = ?1", params![alias])?;
             Ok(())
         })
+    }
+
+    /// What a provider last verified about a linked account (spec §7.8.1), replacing
+    /// what it said before.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_provider_attrs"))]
+    pub(crate) fn put_provider_attrs(&self, alias: &str, did: &str, attrs: &Map<String, Value>, checked_at: i64) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO provider_attrs (alias, did, attrs, checked_at) VALUES (?1, ?2, ?3, ?4)",
+                params![alias, did, Value::Object(attrs.clone()).to_string(), checked_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// `did`'s remembered provider attributes, by alias.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "provider_attrs"))]
+    pub(crate) fn provider_attrs_full(&self, did: &str) -> anyhow::Result<Vec<Remembered>> {
+        self.with(|c| {
+            let mut q = c.prepare("SELECT alias, attrs, checked_at FROM provider_attrs WHERE did = ?1 ORDER BY alias")?;
+            let rows = q.query_map(params![did], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+            let mut out = vec![];
+            for row in rows {
+                let (alias, attrs, t) = row?;
+                if let Ok(Value::Object(m)) = serde_json::from_str(&attrs) {
+                    out.push((alias, m, t));
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn provider_attrs_of(&self, did: &str) -> anyhow::Result<Vec<(String, Map<String, Value>)>> {
+        Ok(self.provider_attrs_full(did)?.into_iter().map(|(a, m, _)| (a, m)).collect())
     }
 
     // ------------------------------------------------------------ proof of work

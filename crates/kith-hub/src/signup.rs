@@ -320,6 +320,9 @@ pub async fn submit_sig(
             )
             .into_response());
         }
+        if h.upstream(&t.provider).is_some_and(|p| p.remember) {
+            let _ = h.store.put_provider_attrs(&t.alias, &did, &t.attrs, t.created);
+        }
     }
     if let Err(e) = h.put_kel(&did, vec![inception]) {
         if let Some(t) = &ticket {
