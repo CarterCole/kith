@@ -28,7 +28,7 @@ use serde_json::{Map, json, Value};
 use kith_core::keys::{KeyType, LocalSigner};
 use kith_core::util::{b64u, b64u_decode, now, sha256};
 
-use crate::contacts::{ContactRecord, CODE_TRIES};
+use crate::contacts::{ContactRecord, LoginLink, CODE_TRIES};
 use crate::namespace::NameRecord;
 use crate::oidc::{AuthRequest, Client, CodeGrant, RefreshGrant, SsoSession};
 use crate::{read_json, RateLimit};
@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS seen_jti (jti TEXT PRIMARY KEY, expires INTEGER NOT N
 CREATE TABLE IF NOT EXISTS contacts (address TEXT PRIMARY KEY, did TEXT NOT NULL, verified_at INTEGER NOT NULL, public INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS contacts_did ON contacts (did);
 CREATE TABLE IF NOT EXISTS contact_codes (did TEXT NOT NULL, address TEXT NOT NULL, code TEXT NOT NULL, expires INTEGER NOT NULL, failures INTEGER NOT NULL, PRIMARY KEY (did, address));
+CREATE TABLE IF NOT EXISTS login_links (key TEXT PRIMARY KEY, did TEXT NOT NULL, address TEXT NOT NULL, request_id TEXT NOT NULL, binding TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS namespace_names (domain TEXT NOT NULL, local TEXT NOT NULL, did TEXT NOT NULL, set_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (domain, local));
 CREATE INDEX IF NOT EXISTS namespace_names_did ON namespace_names (did);
 CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, window_secs INTEGER NOT NULL, count INTEGER NOT NULL);
@@ -222,6 +223,7 @@ impl Store {
             c.execute("DELETE FROM oidc_refresh WHERE expires <= ?1", params![t])?;
             c.execute("DELETE FROM seen_jti WHERE expires <= ?1", params![t])?;
             c.execute("DELETE FROM contact_codes WHERE expires <= ?1", params![t])?;
+            c.execute("DELETE FROM login_links WHERE expires <= ?1", params![t])?;
             c.execute(
                 "DELETE FROM rate_limits WHERE window_start + window_secs <= ?1",
                 params![t],
@@ -1004,6 +1006,48 @@ impl Store {
                 params![did, address, contact_code_hash(did, address, code), expires],
             )?;
             Ok(())
+        })
+    }
+
+    /// Remember a sign-in link sent to `address` for `did`, answering `request_id` in the
+    /// browser whose cookie hashes to `binding`. Only the link's hash is kept.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "put_login_link"))]
+    pub(crate) fn put_login_link(&self, token: &str, link: &LoginLink) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO login_links (key, did, address, request_id, binding, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![hash(token), link.did, link.address, link.request_id, link.binding, link.expires],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Spend a sign-in link: once, before it expires, and only for the browser it was
+    /// asked from. Any other attempt leaves it as it was.
+    #[tracing::instrument(skip_all, fields(db.system = "sqlite", db.operation = "take_login_link"))]
+    pub(crate) fn take_login_link(&self, token: &str, binding: &str, t: i64) -> anyhow::Result<Option<LoginLink>> {
+        self.with(|c| {
+            let key = hash(token);
+            let tx = c.unchecked_transaction()?;
+            let link = tx
+                .query_row(
+                    "SELECT did, address, request_id, binding, expires FROM login_links WHERE key = ?1",
+                    params![key],
+                    |r| Ok(LoginLink { did: r.get(0)?, address: r.get(1)?, request_id: r.get(2)?, binding: r.get(3)?, expires: r.get(4)? }),
+                )
+                .optional()?;
+            let Some(link) = link else { return Ok(None) };
+            if link.expires <= t {
+                tx.execute("DELETE FROM login_links WHERE key = ?1", params![key])?;
+                tx.commit()?;
+                return Ok(None);
+            }
+            if !crate::oidc::ct_eq(&link.binding, binding) {
+                return Ok(None);
+            }
+            tx.execute("DELETE FROM login_links WHERE key = ?1", params![key])?;
+            tx.commit()?;
+            Ok(Some(link))
         })
     }
 

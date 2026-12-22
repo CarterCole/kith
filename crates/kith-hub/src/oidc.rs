@@ -560,7 +560,7 @@ impl Hub {
         !ar.scope.split_whitespace().all(|s| granted.contains(s))
     }
 
-    fn secure_cookies(&self) -> bool {
+    pub(crate) fn secure_cookies(&self) -> bool {
         self.cfg.issuer.starts_with("https://")
     }
 
@@ -868,6 +868,7 @@ pub(crate) fn login_page(
         "min_aal": ar.min_aal,
         "upstreams": upstream::summary(h),
         "signup": h.cfg.signup,
+        "magic_link": h.cfg.contacts.magic_links_on() && ar.min_aal <= 1,
         "phone": ar.min_aal <= crate::handoff::MAX_AAL,
         "federated": federated.map(|(f, provider)| json!({"did": f.did, "provider": provider, "token": f.token, "totp": has_totp(h, &f.did)})),
         // Signed in already, but not strongly enough: ask only for what is missing.
@@ -1014,7 +1015,11 @@ pub(crate) fn session_holds(h: &Hub, a: &Authn) -> Option<kith_core::kel::KeySta
     let st = h.resolve(&a.st.did).ok()?;
     let device_ok = a.dev.as_ref().is_none_or(|d| st.device(d).is_some());
     let alias_ok = a.alias.as_ref().is_none_or(|al| h.alias_linked(&st, al));
-    (device_ok && alias_ok).then_some(st)
+    // A sign-in link rests on the address: it holds while the address is this identity's.
+    let contact_ok = a.contact.as_ref().is_none_or(|c| {
+        h.store.contact(c).ok().flatten().is_some_and(|r| r.did == a.st.did && now() < h.fresh_until(&r))
+    });
+    (device_ok && alias_ok && contact_ok).then_some(st)
 }
 
 /// Mint the code for hub session `session` (its cookie value) and remember that the

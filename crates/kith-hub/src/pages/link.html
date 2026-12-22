@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · {{BRAND}}</title>
+<style nonce="{{NONCE}}">{{STYLE}}</style>
+</head>
+<body>
+<main>
+  <div class="brand">{{BRAND}}</div>
+  <h1>Finish signing in</h1>
+  <p>Continue here only if you asked for this link in this browser.</p>
+  <button id="go" class="primary" type="button">Sign in</button>
+  <div id="status" class="status"></div>
+</main>
+<script id="kith-data" type="application/json">{{DATA}}</script>
+<script nonce="{{NONCE}}">
+{{COMMON_JS}}
+$("go").onclick = async () => {
+  $("go").disabled = true;
+  try {
+    const r = await postJSON("/oauth/login/link", { t: D.t });
+    if (r.ok) { location.replace(r.body.redirect); return; }
+    status(r.body.error_description || "That didn't work. Ask for a new link.", "error");
+  } catch {
+    status("Couldn't reach {{BRAND}}. Try again.", "error");
+  }
+  $("go").disabled = false;
+};
+</script>
+</body>
+</html>
