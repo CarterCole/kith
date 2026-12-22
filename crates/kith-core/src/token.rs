@@ -91,6 +91,23 @@ impl AccessClaims {
         self
     }
 
+    /// The session key thumbprint the token is bound to (`cnf.jkt`, spec §3.5), if any.
+    pub fn jkt(&self) -> Option<&str> {
+        self.cnf.as_ref()?.get("jkt")?.as_str().filter(|s| !s.is_empty())
+    }
+
+    /// Check that the token is bound to `key`: its `cnf.jkt` is the RFC 7638 thumbprint
+    /// of that key. A resource server that takes something signed by a session key
+    /// together with this token calls it with the key that signed, so a token can't be
+    /// paired with another session's signature. A token with no binding fails.
+    pub fn check_bound(&self, key: &PublicKey) -> Result<()> {
+        match self.jkt() {
+            Some(jkt) if jkt == key.jwk_thumbprint() => Ok(()),
+            Some(_) => Err(Error::Token("the token is bound to another key".into())),
+            None => Err(Error::Token("the token is not bound to a key".into())),
+        }
+    }
+
     /// The principal these claims describe (spec §3.5).
     pub fn principal(&self) -> crate::authz::Principal {
         let mut attrs = self.attrs.clone();
