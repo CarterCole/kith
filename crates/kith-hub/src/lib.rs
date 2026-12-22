@@ -478,14 +478,16 @@ impl Authn {
         }
     }
 
+    /// Nothing but an emailed link (and perhaps an authenticator code on top of it, which
+    /// makes it `mfa`) vouched for this sign-in: no device, no linked account.
+    pub(crate) fn rests_on_mailbox_alone(&self) -> bool {
+        self.contact.is_some() && self.dev.is_none() && self.alias.is_none() && self.amr.iter().all(|m| matches!(m.as_str(), "email" | "otp" | "mfa"))
+    }
+
     /// Nothing but an authenticator code vouched for this sign-in: no device and no
     /// linked account. The hub no longer starts one (spec §2.3, [`Hub::authenticate`]);
     /// this picks out the sessions and refresh tokens an earlier hub left in the store,
     /// which are refused.
-    pub(crate) fn rests_on_mailbox_alone(&self) -> bool {
-        self.contact.is_some() && self.dev.is_none() && self.alias.is_none() && !self.amr.iter().any(|m| m != "email" && m != "otp")
-    }
-
     pub(crate) fn rests_on_totp_alone(&self) -> bool {
         self.dev.is_none() && self.alias.is_none() && self.amr == ["otp"]
     }
@@ -2094,5 +2096,13 @@ mod tests {
             oidc::session_holds(&h, &signed_in_by(&["otp"])).is_none(),
             "a session made by a code alone still holds"
         );
+        let by_mail = |amr: &[&str]| Authn { contact: Some("mailto:ada@example.com".into()), ..signed_in_by(amr) };
+        assert!(by_mail(&["email"]).rests_on_mailbox_alone());
+        assert!(
+            by_mail(&["email", "otp", "mfa"]).rests_on_mailbox_alone(),
+            "a code on top of a mailbox is still a mailbox"
+        );
+        assert!(!by_mail(&["email", "swk"]).rests_on_mailbox_alone());
+        assert!(!Authn { dev: Some("laptop".into()), ..by_mail(&["email"]) }.rests_on_mailbox_alone());
     }
 }

@@ -9,7 +9,8 @@
 //!
 //! The hub answers the request the same way for an address it knows and one it does
 //! not, and sends only to an address an identity has verified and keeps fresh, so the
-//! form tells a stranger nothing. The link is spent once and expires in
+//! form tells a stranger nothing; the mail is sent after the answer, so the time it
+//! takes says nothing either. The link is spent once and expires in
 //! [`LINK_TTL`] seconds. It only works in the browser that asked for it: that browser got
 //! a cookie whose hash the hub kept, so a link forwarded, scanned or opened on another
 //! device signs in no one. The GET shows a button and spends nothing, because mail
@@ -76,9 +77,14 @@ pub async fn request(State(h): State<Arc<Hub>>, ip: ClientIp, Json(req): Json<Em
                 "Open this link, in the browser where you asked for it, to sign in to {rp}:\n{url}\n\nIt works once and expires in {} minutes. If you did not ask for it, ignore this message: nobody is signed in unless the link is opened.\n",
                 LINK_TTL / 60
             );
-            if let Err(e) = h.send(&address, &format!("Sign in to {rp}"), &body).await {
-                tracing::warn!("sign-in link not sent: {e}");
-            }
+            // Not waited for: how long the answer takes must not say whether the address
+            // has an account.
+            let (h, subject) = (h.clone(), format!("Sign in to {rp}"));
+            tokio::spawn(async move {
+                if let Err(e) = h.send(&address, &subject, &body).await {
+                    tracing::warn!("sign-in link not sent: {e}");
+                }
+            });
         }
     }
     let secure = if h.secure_cookies() { "; Secure" } else { "" };

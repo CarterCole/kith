@@ -215,6 +215,17 @@ fn last_link(w: &World, to: &str) -> String {
     body[start..].split(|c: char| c.is_whitespace()).next().unwrap().to_string()
 }
 
+/// Wait for the message the hub sends after it has answered.
+async fn mail_after(w: &World, to: &str, before: usize) {
+    for _ in 0..100 {
+        if sent_to(w, to).len() > before {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("no message reached {to}");
+}
+
 /// Open the sign-in page and return its data and a PKCE verifier.
 async fn begin(w: &World) -> (Value, String) {
     let verifier = format!("{}{}", random_id(), random_id());
@@ -247,6 +258,7 @@ async fn an_emailed_link_signs_in_once_in_the_browser_that_asked() {
     let r = call(&w.app, "POST", "/oauth/login/email", None, Some(json!({"request_id": d["request_id"], "email": "Ada@Example.com"}))).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let browser = r.cookie.clone().expect("a cookie that ties the link to this browser");
+    mail_after(&w, ADA_MAIL, before).await;
     assert_eq!(sent_to(&w, ADA_MAIL).len(), before + 1);
     let link = last_link(&w, ADA_MAIL);
 
@@ -308,6 +320,7 @@ async fn asking_for_a_link_does_not_say_whether_the_address_has_an_account() {
     let known = call(&w.app, "POST", "/oauth/login/email", None, Some(json!({"request_id": d["request_id"], "email": "ada@example.com"}))).await;
     let unknown = call(&w.app, "POST", "/oauth/login/email", None, Some(json!({"request_id": d["request_id"], "email": "nobody@example.com"}))).await;
     assert_eq!((known.status, known.json()), (unknown.status, unknown.json()));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(sent_to(&w, "mailto:nobody@example.com").is_empty(), "nothing goes to a stranger");
 
     let bad = call(&w.app, "POST", "/oauth/login/email", None, Some(json!({"request_id": d["request_id"], "email": "not an address"}))).await;
@@ -327,6 +340,7 @@ async fn a_link_for_an_address_whose_holder_changed_does_not_sign_in() {
     let (d, _) = begin(&w).await;
     let r = call(&w.app, "POST", "/oauth/login/email", None, Some(json!({"request_id": d["request_id"], "email": "ada@example.com"}))).await;
     let browser = r.cookie.clone().unwrap();
+    mail_after(&w, ADA_MAIL, 1).await;
     let t = query(&last_link(&w, ADA_MAIL))["t"].clone();
     // Whoever proves control last holds the address (spec 7.8.2).
     verify_contact(&w, &auth_b, ADA_MAIL).await;
@@ -344,4 +358,24 @@ async fn the_code_email_carries_a_link_that_opens_the_account_page_with_the_code
     let code = last_code(&w, ADA_MAIL);
     let want = format!("{ISSUER}/whoami#verify={code}:ada%40example.com");
     assert!(body.contains(&want), "{body}");
+}
+
+#[tokio::test]
+async fn only_a_caller_who_may_link_an_alias_can_verify_an_email_that_signs_in() {
+    let w = world_with(|c| c.contacts.magic_links = true);
+    let ada = person(&w.hub);
+    let weak = bearer(&w, &ada, "tablet").await;
+    let r = call(&w.app, "POST", "/v1/contacts", Some(&weak), Some(json!({"address": "ada@example.com"}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert!(sent_to(&w, ADA_MAIL).is_empty());
+    let r = call(&w.app, "POST", "/v1/contacts/confirm", Some(&weak), Some(json!({"address": "ada@example.com", "code": "000000"}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    let strong = bearer(&w, &ada, "laptop").await;
+    verify_contact(&w, &strong, ADA_MAIL).await;
+
+    // Without links the address signs nobody in, so any signed-in caller may verify it.
+    let w = world();
+    let ada = person(&w.hub);
+    let weak = bearer(&w, &ada, "tablet").await;
+    verify_contact(&w, &weak, ADA_MAIL).await;
 }

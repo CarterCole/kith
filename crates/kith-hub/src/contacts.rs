@@ -405,6 +405,7 @@ pub async fn request_code(State(h): State<Arc<Hub>>, ip: ClientIp, headers: Head
     if kind == Kind::Domain {
         return Err(ApiError::bad("invalid_request", "a domain is proved with a published record: POST /v1/domains, then POST /v1/domains/verify"));
     }
+    check_may_verify(&h, &c, kind)?;
     if !h.cfg.contacts.sends(kind) {
         return Err(off(if kind == Kind::Email { "email" } else { "text messages" }));
     }
@@ -438,6 +439,7 @@ pub struct ConfirmReq {
 pub async fn confirm(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req): Json<ConfirmReq>) -> ApiResult<Json<Value>> {
     let c = caller(&h, &headers, true)?;
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
+    check_may_verify(&h, &c, Kind::of(&address))?;
     let rec = h.store.confirm_contact(&c.sub, &address, req.code.trim(), now())?.ok_or_else(|| ApiError::unauthorized("wrong, expired or used code; ask for a new one"))?;
     Ok(Json(view(&h, &rec)))
 }
@@ -455,6 +457,27 @@ pub struct PublicReq {
     public: bool,
 }
 
+/// Whether the caller may do what linking an alias takes: a device with the `alias` cap,
+/// or a manage key or wallet. An authenticator code, an agent without the cap or an
+/// upstream account may not.
+fn may_link(h: &Hub, c: &AccessClaims) -> ApiResult<bool> {
+    let st = h.resolve(&c.sub)?;
+    Ok(match &c.dev {
+        Some(dev) => st.device(dev).is_some_and(|d| d.has_cap("alias")),
+        // No device: a manage key or wallet signed in, not an authenticator code.
+        None => c.amr.iter().any(|m| matches!(m.as_str(), "swk" | "hwk" | "wallet")),
+    })
+}
+
+/// A verified email can sign in by link (spec 7.4.2), so verifying one takes what
+/// linking an alias takes when the hub offers links.
+fn check_may_verify(h: &Hub, c: &AccessClaims, kind: Kind) -> ApiResult<()> {
+    if kind == Kind::Email && h.cfg.contacts.magic_links_on() && !may_link(h, c)? {
+        return Err(ApiError(StatusCode::FORBIDDEN, "forbidden".into(), "verifying an email needs a device with the alias cap, because it can sign in".into(), None));
+    }
+    Ok(())
+}
+
 /// `PUT /v1/contacts/public`: publish or withdraw. Publishing links the identity to
 /// the address for everyone, so it takes what linking an alias takes: a device with
 /// the `alias` cap, or a manage key.
@@ -463,13 +486,7 @@ pub async fn set_public(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req)
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
     let rec = h.store.contacts_of(&c.sub)?.into_iter().find(|r| r.address == address).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "not_found".into(), "no such verified contact".into(), None))?;
     if req.public {
-        let st = h.resolve(&c.sub)?;
-        let may = match &c.dev {
-            Some(dev) => st.device(dev).is_some_and(|d| d.has_cap("alias")),
-            // No device: a manage key or wallet signed in, not an authenticator code.
-            None => c.amr.iter().any(|m| matches!(m.as_str(), "swk" | "hwk" | "wallet")),
-        };
-        if !may {
+        if !may_link(&h, &c)? {
             return Err(ApiError(StatusCode::FORBIDDEN, "forbidden".into(), "publishing a contact needs a device with the alias cap".into(), None));
         }
         if now() >= h.fresh_until(&rec) {

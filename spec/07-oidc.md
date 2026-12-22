@@ -505,8 +505,16 @@ POST /oauth/login/link {t}                    → 200 {redirect}, the hub sessio
   for more is refused with `step_up_required` and the page offers the other ways in.
   Adding a passkey or an authenticator code to it is step-up as usual (§7.3.1). The
   session holds only while the address is still the identity's. A session that rests on
-  the mailbox alone signs apps in but does not open the account page or the other
-  routes that accept the hub session: a mailbox cannot add a device or an address.
+  the mailbox alone, with or without an authenticator code on top, signs apps in but
+  does not open the account page or the other routes that accept the hub session: a
+  mailbox cannot add a device or an address.
+- **Who may verify an address.** When the hub offers links, sending a code to an email
+  and confirming it take what linking an alias takes (a device with the `alias` cap, or
+  a manage key or wallet), as publishing does, because a verified address can sign in. A
+  device with only `session`, an agent without the cap and an upstream-account session
+  may not.
+- **Sent after the answer.** The hub does not wait for the mail, so the time the request
+  takes does not say whether the address has an account.
 
 The page offers it when the hub does and the app asks for `aal` 1 or less.
 
