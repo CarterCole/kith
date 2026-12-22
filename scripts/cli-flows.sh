@@ -45,6 +45,30 @@ fi
 step "challenge login (SIWE-style) signed by a device key"
 $K --home "$D/bob" login --method challenge --aud api://invoices
 
+step "a session key signs a message, and a token bound to that key goes with it (spec §3.5, §3.6)"
+printf 'reboot pi-7' | $K --home "$D/ada" sign --session --context zeroflip/msg > "$D/signed.json"
+$K --home "$D/ada" token zeroflip --bound > "$D/bound.jwt"
+# check_pair <signature json> <token file> <context> <payload>: the token names the key that
+# signed (cnf.jkt = RFC 7638 thumbprint of its JWK), and the signature covers kith-sign/v1,
+# the context and the payload, and nothing in another context.
+check_pair() { node -e '
+const fs = require("fs"), c = require("crypto"), [sf, tf, ctx, payload] = process.argv.slice(1);
+const s = JSON.parse(fs.readFileSync(sf));
+const t = JSON.parse(Buffer.from(fs.readFileSync(tf, "utf8").trim().split(".")[1], "base64url"));
+const jkt = c.createHash("sha256").update(JSON.stringify({crv: "Ed25519", kty: "OKP", x: s.x})).digest("base64url");
+if (t.cnf?.jkt !== jkt || s.jkt !== jkt) throw new Error("token not bound to the signing key: " + JSON.stringify(t.cnf));
+const key = c.createPublicKey({key: {kty: "OKP", crv: "Ed25519", x: s.x}, format: "jwk"});
+const sig = Buffer.from(s.sig, "base64url");
+if (!c.verify(null, Buffer.from(`kith-sign/v1\n${ctx}\n${payload}`), key, sig)) throw new Error("bad signature");
+if (c.verify(null, Buffer.from(`kith-sign/v1\n${ctx}x\n${payload}`), key, sig)) throw new Error("context not bound");
+console.log("aud", t.aud, (t.inst ? "instance " + t.inst + " " : "") + "bound to", jkt, "and the signature verifies (good)");
+' "$@"; }
+check_pair "$D/signed.json" "$D/bound.jwt" zeroflip/msg 'reboot pi-7'
+test "$($K --home "$D/ada" token zeroflip --bound)" = "$(cat "$D/bound.jwt")" && echo "the bound token is cached (good)"
+printf 'x' | $K --home "$D/ada" sign --context zeroflip/msg | python3 -c "import sys,json;s=json.load(sys.stdin);assert s['key'].startswith('did:key:') and 'x' not in s,s;print('a device key signs too, without --session (good)')"
+if printf 'x' | $K --home "$D/ada" sign --session --context $'a\nb' 2>/dev/null; then echo "FAIL: a context with a newline was signed"; exit 1; fi
+echo "a context with a newline is refused (good)"
+
 step "bundle file: check it, and a broken copy leaves the last good one in force"
 $K bundle check "$D/bundle.json"
 cp "$D/bundle.json" "$D/bundle.good.json"
@@ -159,6 +183,14 @@ print("two instances of device",sys.argv[3],"signed in as",a["inst"],"and",b["in
 PY
 test "$(kel_len)" = "$KEL_BEFORE" || { echo "FAIL: certifying children wrote to the key log"; exit 1; }
 echo "the key log still has $KEL_BEFORE events (good)"
+# An instance signs with its own key, and the token it signed in with is bound to that key.
+printf 'reboot pi-7' | $K agent sign --key "$D/child1.key" --grant "$GRANT1" --context zeroflip/msg > "$D/child1.sig"
+$K agent login --key "$D/child1.key" --grant "$GRANT1" --aud zeroflip 2>/dev/null > "$D/child1.jwt"
+check_pair "$D/child1.sig" "$D/child1.jwt" zeroflip/msg 'reboot pi-7'
+# So does the agent device itself, with its session key.
+printf 'reboot pi-7' | $K --home "$D/swarm" sign --session --context zeroflip/msg > "$D/swarm.sig"
+$K --home "$D/swarm" token zeroflip --bound > "$D/swarm.jwt"
+check_pair "$D/swarm.sig" "$D/swarm.jwt" zeroflip/msg 'reboot pi-7'
 # The key file is not the key to hand over, a person's device is not an agent device, and a
 # grant is for the key it names.
 refused() { # refused <why> <command…>: the command must fail, and say why

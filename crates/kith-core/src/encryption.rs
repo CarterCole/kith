@@ -48,6 +48,18 @@ pub fn decrypt(key: &ExchangeKey, boxed: &Encrypted) -> Result<Vec<u8>> {
     vault::open(key, &aad(&boxed.context), &boxed.sealed)
 }
 
+/// [`decrypt`], but only for a box sealed in `expected` context. The context in the box
+/// is whatever the sender wrote, so a reader that knows what it is reading must say so.
+pub fn decrypt_in(key: &ExchangeKey, boxed: &Encrypted, expected: &str) -> Result<Vec<u8>> {
+    if boxed.context != expected {
+        return Err(Error::Encoding(format!(
+            "box is for context {:?}, not {expected:?}",
+            boxed.context
+        )));
+    }
+    decrypt(key, boxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +118,16 @@ mod tests {
         assert!(encrypt(&did, "a\nb", b"x").is_err());
         assert!(encrypt("did:key:zNotAnXkey", "crawl/batch", b"x").is_err());
         assert!(encrypt("did:kith:abc", "crawl/batch", b"x").is_err());
+    }
+
+    #[test]
+    fn decrypting_in_the_wrong_expected_context_is_refused() {
+        // The context in a box is the sender's claim; a reader that expects one
+        // context must not accept a box sealed for another.
+        let (k, did) = recipient();
+        let boxed = encrypt(&did, "crawl/batch", b"x").unwrap();
+        assert_eq!(decrypt_in(&k, &boxed, "crawl/batch").unwrap(), b"x".to_vec());
+        assert!(decrypt_in(&k, &boxed, "crawl/other").is_err());
     }
 
     #[test]

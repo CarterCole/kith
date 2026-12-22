@@ -21,6 +21,24 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
   /v1/account/unlink` removes a hub-kept link with its remembered attributes and ends
   the sessions that came through it. One account per provider per identity; an account
   linked to another identity is refused (409).
+- **Tokens bound to the session key** (spec §3.5.1). An access token from a session
+  login now carries `cnf.jkt`, the RFC 7638 thumbprint of the session key that signed
+  in, and ends no later than that key's grant. Delegated logins are not bound.
+  `kith token <aud> --bound` prints a token bound to the CLI's current session key, and
+  the audience can now be given without `--aud`. `AccessClaims::check_bound` checks the
+  binding in Rust.
+- **`kith sign`** (spec §3.6). Signs stdin (or `--file`) framed as
+  `kith-sign/v1\n<context>\n<payload>`, with the device key or, with `--session`, the
+  session key, and prints JSON: for a session key its raw key `x`, thumbprint `jkt`,
+  grant and `sig`. An agent instance signs with `kith agent sign --key --grant`, and the
+  token `kith agent login` prints is bound to its key. `kith_core::signing` frames and
+  verifies.
+- **`kith encrypt` and `kith decrypt`** (`kith-encrypt/v1`). Seals stdin (or `--file`) to a
+  device's X25519 exchange key (its `xkey` did:key), with `--context` bound as AAD, and
+  prints a JSON box. `kith decrypt --context <ctx>` opens it with this machine's exchange
+  key and refuses a box sealed in another context; `--out` writes the plaintext with
+  mode 0600. The box is anonymous: anyone can seal to a public key, so it says nothing
+  about who sent it. Sign the payload with `kith sign` when the reader needs that.
 
 ## 0.8.0 (2026-12-13)
 

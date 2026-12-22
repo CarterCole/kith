@@ -235,7 +235,72 @@ It then builds the principal from these fields:
 - `actor` = `act.sub`;
 - `caps` = `cap`.
 
+### 3.5.1 Tokens bound to the session key (`cnf.jkt`)
+
+An access token from a session login (§3.4, `subject_token_type` session, with or
+without `totp` or `role`) carries `cnf: { "jkt": <thumbprint> }` (RFC 7800, the member
+RFC 9449 defines). The thumbprint is the RFC 7638 SHA-256 JWK thumbprint, base64url, of
+the session key: `grant.cnf.jwk` of the session token that signed in. For an Ed25519
+key that is the hash of `{"crv":"Ed25519","kty":"OKP","x":"…"}`. The hub also ends the
+token no later than the grant's `exp`, since the key is certified only until then.
+
+A delegated login carries no `cnf`. The session key there is the actor's, and the
+token's `sub` is the delegator.
+
+The token is still a bearer token (`token_type: Bearer`). A resource server that takes
+it alone may ignore `cnf`. One that takes it together with something a session key
+signed, such as a `kith-sign/v1` signature (§3.6), MUST:
+- verify the token as above;
+- check that the token has `cnf.jkt` and that it equals the thumbprint of the key that
+  signed, and refuse the pair otherwise, so one session's token can't vouch for another
+  key's signature;
+- verify the signature with that key.
+
+`kith token <aud> --bound` prints a token bound to the CLI's current session key. It
+replaces a cached token bound to an earlier key, and fails if the hub does not bind
+tokens. In Rust, `AccessClaims::check_bound(&key)` makes the second check.
+
 **Planned:**
-- DPoP (RFC 9449) binding, with `cnf.jkt` set to the session key thumbprint.
+- DPoP (RFC 9449) proofs, so a bound token is also refused when it is presented without
+  one. Today the binding only counts where a signature by the session key comes with the
+  token.
+- `cnf` in the shared token vectors, and a binding check in the JS and Python
+  verifiers. They accept a token with `cnf` but offer no `check_bound`.
 - Per-audience claim release, so a token only carries the attributes and groups that
   audience's policies reference.
+
+## 3.6 Framed signatures (`kith-sign/v1`)
+
+`kith sign --context <ctx>` signs a payload for another program to check. The signed
+bytes are never the payload alone:
+
+```
+kith-sign/v1 LF <context> LF <payload>
+```
+
+`context` names what the payload is, such as `zeroflip/msg`. It is 1 to 128 bytes and
+has no LF. The prefix keeps such a signature from passing for a grant, a session
+token, a sign-in challenge or any other object a Kith key signs, since none of those
+begins with it, and the context keeps a signature made for one purpose from passing
+for another.
+
+The signer is one of two keys, and the device must be active and hold the `session`
+capability for either:
+- The device key (the default). The output names `did`, `device`, `key` (the device's
+  `did:key`), `context`, `alg` and `sig`. A verifier finds the key in the identity's KEL.
+  A passkey device cannot sign this way.
+- The session key (`--session`). The output names `did`, `device`, `context`, `alg`
+  (`Ed25519`), `x` (the raw public key, base64url, as in its JWK), `jkt` (its
+  thumbprint), `grant` (the grant that certifies it, §3.2) and `sig`. A verifier checks
+  the key either through the grant chain (§3.3, steps 2 to 4, and the grant's `exp`) or
+  through an access token bound to it (§3.5.1). An agent device signs this way from its
+  own home. An agent instance (§3.2.1) signs with `kith agent sign --key --grant`, which
+  prints the same, plus `inst`; the token `kith agent login` prints is bound to the
+  instance's key.
+
+`sig` is base64url. In Rust, `kith_core::signing::verify` checks one.
+
+**Not yet implemented.**
+- Signing from JS or Python, and verifying outside Rust.
+- Replay protection. The framing names what was signed, not when or for whom: a
+  payload that must not be replayed carries its own time, nonce or audience.
