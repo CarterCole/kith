@@ -6,7 +6,12 @@
 //!                                                signs a grant naming that key and label
 //! child:   kith agent login --key child.key --grant '<grant>' --hub https://hub.example
 //!                                                signs in; prints an access token
+//! child:   kith agent sign --key child.key --grant '<grant>' --context zeroflip/msg
+//!                                                signs stdin with its key (kith-sign/v1)
 //! ```
+//!
+//! The token `login` prints is bound to the child's key (`cnf.jkt`, spec §3.5.1), so it
+//! goes with what `sign` signs, as `kith token --bound` goes with `kith sign --session`.
 //!
 //! The private half never leaves the child, and the parent's key log is not written to:
 //! a grant never is. The parent is a home whose device is an agent device (`kith device
@@ -67,6 +72,46 @@ pub enum AgentCmd {
         #[arg(long)]
         aud: Option<String>,
     },
+    /// (instance) Sign a payload from stdin with the instance's key, framed as
+    /// `kith-sign/v1` for `--context` (spec §3.6). Prints the same JSON as
+    /// `kith sign --session`, with the grant that certifies the key.
+    Sign {
+        /// The key file `kith agent key` wrote.
+        #[arg(long)]
+        key: PathBuf,
+        /// The grant, as `kith agent certify` printed it, or `@file`.
+        #[arg(long)]
+        grant: String,
+        /// What the payload is, e.g. `zeroflip/msg`.
+        #[arg(long)]
+        context: String,
+        /// Read the payload from this file instead of stdin.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+}
+
+/// What `kith sign --session` and `kith agent sign` print: a `kith-sign/v1` signature by a
+/// session key (spec §3.6), the key (`x`, and its thumbprint `jkt`, which a bound token
+/// names) and the grant that certifies it, for a verifier that checks the chain instead.
+pub fn session_signature(sk: &SessionKey, context: &str, payload: &[u8]) -> Result<Value> {
+    let msg = kith_core::signing::framed(context, payload)?;
+    let grant = jws::decode(&sk.grant)?.claims;
+    let public = sk.secret.public();
+    let mut out = json!({
+        "did": sk.did,
+        "device": grant["dev"],
+        "context": context,
+        "alg": "Ed25519",
+        "x": public.to_jwk()["x"],
+        "jkt": public.jwk_thumbprint(),
+        "grant": sk.grant,
+        "sig": b64u(sk.secret.sign(&msg)),
+    });
+    if let Some(inst) = grant["inst"].as_str() {
+        out["inst"] = json!(inst);
+    }
+    Ok(out)
 }
 
 /// The instance's side of it, which needs no home. `None` for the parent's command.
@@ -74,6 +119,7 @@ pub fn run_child(cmd: &AgentCmd) -> Option<Result<()>> {
     match cmd {
         AgentCmd::Key { out } => Some(new_key(out).map(|public| println!("{public}"))),
         AgentCmd::Login { key, grant, hub, aud } => Some(login(key, grant, hub, aud.as_deref())),
+        AgentCmd::Sign { key, grant, context, file } => Some(sign(key, grant, context, file)),
         AgentCmd::Certify { .. } => None,
     }
 }
@@ -119,6 +165,15 @@ fn login(key: &Path, grant: &str, hub: &str, aud: Option<&str>) -> Result<()> {
     let c = jws::decode(token)?.claims;
     eprintln!("logged in as {} for {aud} (instance {}, aal {}, amr {})", c["sub"].as_str().unwrap_or("?"), c["inst"].as_str().unwrap_or("none"), c["aal"], c["amr"]);
     println!("{token}");
+    Ok(())
+}
+
+/// Sign as the instance. The grant must name the key; whether it is still in force is the
+/// verifier's to check, through the chain or a token bound to the key.
+fn sign(key: &Path, grant: &str, context: &str, file: &Option<PathBuf>) -> Result<()> {
+    let session = SessionKey::from_grant(read_key(key)?, text_or_file(grant)?.trim())?;
+    let out = session_signature(&session, context, &super::read_input(file)?)?;
+    println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
 }
 

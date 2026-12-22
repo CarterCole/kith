@@ -30,6 +30,17 @@
 - **Signers.** Ed25519, P-256, secp256k1, passkeys (WebAuthn), Ethereum EOAs (EIP-191).
   SSH keys (`SSHSIG`, Ed25519 and P-256) in the Rust core, checked against vectors that
   real `ssh-keygen` signed (`scripts/sshsig-vectors.mjs`).
+- **Tokens bound to session keys** ([spec §3.5.1, §3.6](../spec/03-tokens-and-delegation.md)).
+  An access token from a session login carries `cnf.jkt`, the thumbprint of the session
+  key that signed in, and ends no later than that key's grant; a delegated login is not
+  bound. `kith sign --context <ctx>` signs a payload framed as `kith-sign/v1` with the
+  device key, or with `--session` the session key, printing the key (`x`), its grant and
+  the signature; `kith token <aud> --bound` prints a token bound to that same key. A
+  device such as a zeroflip Pi takes the pair: it checks the token, that `cnf.jkt` is the
+  signer's thumbprint (`AccessClaims::check_bound`), then the signature. Agents do the
+  same: an agent device with `kith sign --session`, an instance with `kith agent sign`
+  and the bound token `kith agent login` prints. `scripts/cli-flows.sh` checks all three
+  pairs in Node.
 - **Login.** Session-chain login, SIWE-style challenge login (device key or passkey),
   TOTP enrollment and step-up, AAL/AMR computation. A one-time code is a second factor
   only: alone it signs nobody in and is not even checked ([spec §2.3](../spec/02-authentication.md)).
@@ -470,7 +481,10 @@
 - **Co-signer safety.** A time delay plus device notification before co-signing
   `rotate`, as did:plc does with its 72-hour window.
 - **Other.**
-  - DPoP binding of access tokens to session keys.
+  - DPoP proofs for access tokens. Tokens from a session login are bound to the session
+    key (`cnf.jkt`, §3.5.1), but the binding only counts where something that key signed
+    comes with the token; presented alone it is still a bearer token. The token vectors
+    don't cover `cnf`, and JS and Python have no binding check or `kith sign` verifier.
   - Multi-hop delegation (UCAN 1.0 or Biscuit).
   - Session and access token revocation before expiry exists as `token {jti}`
     revocations (§8). The GraphQL middleware doesn't consult a revocation follower yet.
