@@ -6,7 +6,7 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
 
 ## Unreleased
 
-_Next release: 0.9.0._
+_Next release: 0.9.0. Releases are automatic now: a push to main that raises the version in `Cargo.toml` tags it and runs the whole release, crates.io included._
 
 ### Changed
 
