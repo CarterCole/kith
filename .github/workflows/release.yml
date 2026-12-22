@@ -235,10 +235,23 @@ jobs:
         with:
           toolchain: stable
 
+      # Skips what is already there, so a version that was published by hand first (the
+      # first release was) does not fail the run, and a missing token does not fail the
+      # release that already went out; it says so and stops.
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
+          version="${TAG#v}"
           for crate in kith-core kith-hub kith-cli; do
+            if curl -fsS -A "kith-release-workflow" "https://crates.io/api/v1/crates/$crate/$version" >/dev/null 2>&1; then
+              echo "$crate $version is on crates.io already"
+              continue
+            fi
+            if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+              echo "::warning::$crate $version is not on crates.io and the CARGO_REGISTRY_TOKEN secret is not set"
+              exit 0
+            fi
             cargo publish -p "$crate" --locked
           done
