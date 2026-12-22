@@ -246,6 +246,8 @@ kith policy why --org did:kith:… --principal did:kith:ada…   # who signed fo
 kith revoke member did:kith:ada… Group::finance              # pushed, signed, hash-chained
 kith revocations --org did:kith:… --max-staleness 86400      # "I sync once a day"
 kith anchor stamp --out root.ots             # OpenTimestamps: existed by Bitcoin block N
+kith encrypt --to did:key:z6LS… --context crawl/batch --file rec.txt   # seal to a device exchange key (kith-encrypt/v1)
+kith decrypt --context crawl/batch --file box.json --out rec.txt   # open with this device's exchange key
 ```
 
 ```ts

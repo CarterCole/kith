@@ -33,6 +33,12 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
   /v1/account/unlink` removes a hub-kept link with its remembered attributes and ends
   the sessions that came through it. One account per provider per identity; an account
   linked to another identity is refused (409).
+- **`kith encrypt` and `kith decrypt`** (`kith-encrypt/v1`). Seals stdin (or `--file`) to a
+  device's X25519 exchange key (its `xkey` did:key), with `--context` bound as AAD, and
+  prints a JSON box. `kith decrypt --context <ctx>` opens it with this machine's exchange
+  key and refuses a box sealed in another context; `--out` writes the plaintext with
+  mode 0600. The box is anonymous: anyone can seal to a public key, so it says nothing
+  about who sent it. Sign the payload with `kith sign` when the reader needs that.
 
 ## 0.8.0 (2026-12-13)
 

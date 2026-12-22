@@ -274,6 +274,32 @@ enum Cmd {
     /// OpenTimestamps: prove a policy root or revocation existed by a Bitcoin block.
     #[command(subcommand)]
     Anchor(org::AnchorCmd),
+    /// Encrypt a payload to a device's exchange key (its `xkey` did:key from the KEL),
+    /// bound to `--context` (`kith_core::encryption`). Prints a JSON box.
+    Encrypt {
+        /// The recipient device's X25519 did:key (`did:key:z6LS…`).
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        context: String,
+        /// Read the plaintext from this file instead of stdin.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Open a JSON box made by `kith encrypt` with this machine's device exchange key.
+    /// Writes the plaintext to stdout, or to `--out`.
+    Decrypt {
+        /// The context the box must have been sealed in. The box names its own context,
+        /// but that is only the sender's claim, so say what you expect.
+        #[arg(long)]
+        context: String,
+        /// Read the box from this file instead of stdin.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Write the plaintext to this file (mode 0600 on Unix) instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Follow an org's revocations and report how fresh this view is.
     Revocations {
         #[arg(long)]
@@ -884,6 +910,16 @@ impl Home {
         } else {
             Backend::File
         }
+    }
+
+    /// This machine's device exchange key (X25519), the one its `xkey` names.
+    fn exchange_key(&self) -> Result<ExchangeKey> {
+        let id = self.device_id()?;
+        let raw = self.fetch(&xkey_slot(&id), &self.v["device"]["xkey"])?;
+        let raw: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| anyhow!("this device has no exchange key"))?;
+        Ok(ExchangeKey::from_bytes(raw))
     }
 
     fn device_id(&self) -> Result<String> {
@@ -1535,6 +1571,40 @@ fn sign(home: &mut Home, context: &str, session_key: bool, file: Option<PathBuf>
 
 fn bearer(home: &mut Home) -> Result<String> {
     Ok(format!("Bearer {}", cached_token(home, None)?))
+}
+
+/// `kith encrypt`: seal the payload to the recipient's device exchange key.
+fn encrypt(to: &str, context: &str, file: Option<PathBuf>) -> Result<()> {
+    let plaintext = read_input(&file)?;
+    let boxed = kith_core::encryption::encrypt(to, context, &plaintext)?;
+    print(&serde_json::to_value(&boxed)?);
+    Ok(())
+}
+
+/// `kith decrypt`: open a box with this machine's device exchange key. The box must
+/// have been sealed to that key, in the box's own context, or it fails.
+fn decrypt(home: &Home, context: &str, file: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
+    let boxed: kith_core::encryption::Encrypted =
+        serde_json::from_slice(&read_input(&file)?).context("input is not an encrypted box")?;
+    let plaintext = kith_core::encryption::decrypt_in(&home.exchange_key()?, &boxed, context)?;
+    match out {
+        Some(p) => {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            // The plaintext is a secret: not readable by other users.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            opts.open(&p)
+                .and_then(|mut f| f.write_all(&plaintext))
+                .with_context(|| format!("writing {}", p.display()))?
+        }
+        None => {
+            use std::io::Write;
+            std::io::stdout().write_all(&plaintext)?;
+        }
+    }
+    Ok(())
 }
 
 fn print(v: &Value) {
@@ -2593,6 +2663,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Org(cmd) => org::org(&mut home, cmd)?,
         Cmd::Revoke(cmd) => org::revoke(&mut home, cmd)?,
         Cmd::Anchor(cmd) => org::anchor(&home, cmd)?,
+        Cmd::Encrypt { to, context, file } => encrypt(&to, &context, file)?,
+        Cmd::Decrypt { context, file, out } => decrypt(&home, &context, file, out)?,
         Cmd::Revocations {
             org,
             fresh_for,

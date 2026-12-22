@@ -28,6 +28,7 @@ pub mod beacon;
 pub mod canon;
 pub mod dag;
 pub mod domain;
+pub mod encryption;
 pub mod error;
 pub mod jws;
 pub mod kel;
