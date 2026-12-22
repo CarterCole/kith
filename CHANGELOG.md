@@ -8,6 +8,18 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
 
 ### Added
 
+- **Tokens bound to the session key** (spec §3.5.1). An access token from a session
+  login now carries `cnf.jkt`, the RFC 7638 thumbprint of the session key that signed
+  in, and ends no later than that key's grant. Delegated logins are not bound.
+  `kith token <aud> --bound` prints a token bound to the CLI's current session key, and
+  the audience can now be given without `--aud`. `AccessClaims::check_bound` checks the
+  binding in Rust.
+- **`kith sign`** (spec §3.6). Signs stdin (or `--file`) framed as
+  `kith-sign/v1\n<context>\n<payload>`, with the device key or, with `--session`, the
+  session key, and prints JSON: for a session key its raw key `x`, thumbprint `jkt`,
+  grant and `sig`. An agent instance signs with `kith agent sign --key --grant`, and the
+  token `kith agent login` prints is bound to its key. `kith_core::signing` frames and
+  verifies.
 - **Discord sign-in and server roles** (spec §7.8.1). Upstreams take `"protocol":
   "oauth2"` for providers with no ID token: the hub runs the code flow with PKCE and
   reads the account from `userinfo_endpoint`. `Upstream::discord(client_id, secret,
@@ -21,18 +33,6 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
   /v1/account/unlink` removes a hub-kept link with its remembered attributes and ends
   the sessions that came through it. One account per provider per identity; an account
   linked to another identity is refused (409).
-- **Tokens bound to the session key** (spec §3.5.1). An access token from a session
-  login now carries `cnf.jkt`, the RFC 7638 thumbprint of the session key that signed
-  in, and ends no later than that key's grant. Delegated logins are not bound.
-  `kith token <aud> --bound` prints a token bound to the CLI's current session key, and
-  the audience can now be given without `--aud`. `AccessClaims::check_bound` checks the
-  binding in Rust.
-- **`kith sign`** (spec §3.6). Signs stdin (or `--file`) framed as
-  `kith-sign/v1\n<context>\n<payload>`, with the device key or, with `--session`, the
-  session key, and prints JSON: for a session key its raw key `x`, thumbprint `jkt`,
-  grant and `sig`. An agent instance signs with `kith agent sign --key --grant`, and the
-  token `kith agent login` prints is bound to its key. `kith_core::signing` frames and
-  verifies.
 - **`kith encrypt` and `kith decrypt`** (`kith-encrypt/v1`). Seals stdin (or `--file`) to a
   device's X25519 exchange key (its `xkey` did:key), with `--context` bound as AAD, and
   prints a JSON box. `kith decrypt --context <ctx>` opens it with this machine's exchange
