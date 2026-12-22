@@ -3,13 +3,19 @@ resolver = "2"
 members = ["crates/kith-core", "crates/kith-hub", "crates/kith-cli"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "Apache-2.0"
+repository = "https://github.com/CarterCole/kith"
+homepage = "https://github.com/CarterCole/kith"
+authors = ["Carter Cole <carter@cartercole.com>"]
+keywords = ["identity", "authorization", "passkeys", "did", "oidc"]
+categories = ["authentication", "cryptography"]
 
 [workspace.dependencies]
-kith-core = { path = "crates/kith-core" }
-kith-hub = { path = "crates/kith-hub" }
+# `version` is what crates.io needs; keep it equal to the workspace version above.
+kith-core = { path = "crates/kith-core", version = "0.9.0" }
+kith-hub = { path = "crates/kith-hub", version = "0.9.0" }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: read each JSON number as the double nearest to it, as JavaScript and
 # Python do. The default parser can be one ulp off, which spec §4.2 does not allow.

@@ -91,7 +91,8 @@ as on Linux without a TPM. Commands are the same as everywhere else.
 
 Each release also carries the .deb files, archives for macOS and Linux on ARM64 and
 x86-64, and a .zip for Windows on x86-64. To build it yourself you need a recent stable Rust:
-`cargo install --path crates/kith-cli`.
+`cargo install kith-cli` (from crates.io, once a release has published; the plain name `kith` there
+belongs to another project) or `cargo install --path crates/kith-cli` from a checkout.
 
 ## Try it
 
