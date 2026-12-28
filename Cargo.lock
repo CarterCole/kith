@@ -2612,6 +2612,7 @@ dependencies = [
  "tower",
  "tracing",
  "tss-esapi",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
