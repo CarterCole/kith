@@ -29,7 +29,7 @@ mod join;
 mod keystore;
 mod names;
 mod org;
-#[cfg(all(target_os = "linux", feature = "tpm"))]
+#[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
 mod tpm;
 
 use std::path::PathBuf;
@@ -90,8 +90,9 @@ enum Cmd {
         /// Secure Enclave key, and enroll the device at AAL3.
         #[arg(long)]
         touch_id: bool,
-        /// Make this device's key inside the TPM (Linux, a kith built with `--features
-        /// tpm`), so it can't be copied off the machine. It has no PIN and joins at AAL1.
+        /// Make this device's key inside the TPM (Windows, or Linux with a kith built
+        /// with `--features tpm`), so it can't be copied off the machine. It has no PIN and
+        /// joins at AAL1.
         #[arg(long, conflicts_with = "touch_id")]
         tpm: bool,
     },
@@ -371,8 +372,9 @@ enum DeviceCmd {
         /// join at AAL3.
         #[arg(long)]
         touch_id: bool,
-        /// Make this device's key inside the TPM (Linux, a kith built with `--features
-        /// tpm`), so it can't be copied off the machine. It has no PIN and joins at AAL1.
+        /// Make this device's key inside the TPM (Windows, or Linux with a kith built
+        /// with `--features tpm`), so it can't be copied off the machine. It has no PIN and
+        /// joins at AAL1.
         #[arg(long, conflicts_with = "touch_id")]
         tpm: bool,
         /// Don't try to open the browser; just print the link and QR code.
@@ -450,7 +452,8 @@ enum KeysCmd {
     },
     /// Make a manage key on this machine and print its did:key. It signs nothing until
     /// a rotation names it (`kith rotate --manage <did:key>` where the recovery keys
-    /// are). With `--tpm` it is made inside the TPM with a PIN (Linux, `--features tpm`).
+    /// are). With `--tpm` it is made inside the TPM with a PIN (Windows, or Linux with
+    /// `--features tpm`).
     NewManage {
         #[arg(long)]
         tpm: bool,
@@ -719,7 +722,7 @@ enum DeviceKey {
     #[cfg(target_os = "macos")]
     Enclave(keystore::enclave::EnclaveKey),
     /// In a TPM 2.0; only its encrypted blob is here.
-    #[cfg(all(target_os = "linux", feature = "tpm"))]
+    #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
     Tpm(tpm::TpmKey),
 }
 
@@ -729,7 +732,7 @@ impl DeviceKey {
             DeviceKey::Software(s) => &s.id,
             #[cfg(target_os = "macos")]
             DeviceKey::Enclave(k) => &k.id,
-            #[cfg(all(target_os = "linux", feature = "tpm"))]
+            #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
             DeviceKey::Tpm(k) => &k.id,
         }
     }
@@ -739,7 +742,7 @@ impl DeviceKey {
             DeviceKey::Software(_) => false,
             #[cfg(target_os = "macos")]
             DeviceKey::Enclave(_) => true,
-            #[cfg(all(target_os = "linux", feature = "tpm"))]
+            #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
             DeviceKey::Tpm(_) => true,
         }
     }
@@ -755,7 +758,7 @@ impl DeviceKey {
                 sig: b64u(k.sign(msg)?),
                 webauthn: None,
             }),
-            #[cfg(all(target_os = "linux", feature = "tpm"))]
+            #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
             DeviceKey::Tpm(k) => Ok(Sig {
                 signer: k.id.clone(),
                 alg: kith_core::keys::key_sig_alg(KeyType::P256).into(),
@@ -777,7 +780,7 @@ impl DeviceKey {
             DeviceKey::Software(s) => Ok(&s.secret),
             #[cfg(target_os = "macos")]
             DeviceKey::Enclave(_) => bail!("a Secure Enclave key cannot act as a software passkey"),
-            #[cfg(all(target_os = "linux", feature = "tpm"))]
+            #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
             DeviceKey::Tpm(_) => bail!("a TPM key cannot act as a software passkey"),
         }
     }
@@ -804,7 +807,7 @@ impl DeviceKey {
                     sign: &sign,
                 })
             }
-            #[cfg(all(target_os = "linux", feature = "tpm"))]
+            #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
             DeviceKey::Tpm(k) => {
                 let sign = |m: &[u8]| {
                     k.sign(m)
@@ -824,16 +827,16 @@ impl DeviceKey {
     }
 }
 
-/// This machine's new device key: in the TPM when asked (`--tpm`, Linux), in the Secure
+/// This machine's new device key: in the TPM when asked (`--tpm`), in the Secure
 /// Enclave when the keychain backend is on and there is a chip (unless the user opted
 /// out), else an Ed25519 software key. A device key in the TPM has no PIN: it signs
 /// every session grant, and the PIN is for the manage key (`kith keys new-manage`).
 fn new_device_key(backend: Backend, no_enclave: bool, touch_id: bool, use_tpm: bool) -> Result<DeviceKey> {
     if use_tpm {
-        #[cfg(all(target_os = "linux", feature = "tpm"))]
+        #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
         return Ok(DeviceKey::Tpm(tpm::TpmKey::generate(None)?));
-        #[cfg(not(all(target_os = "linux", feature = "tpm")))]
-        bail!("--tpm needs Linux and a kith built with `--features tpm`");
+        #[cfg(not(any(windows, all(target_os = "linux", feature = "tpm"))))]
+        bail!("--tpm needs Windows, or Linux and a kith built with `--features tpm`");
     }
     #[cfg(target_os = "macos")]
     if backend == Backend::Keychain && !no_enclave {
@@ -1057,7 +1060,7 @@ impl Home {
                 }
                 v
             }
-            #[cfg(all(target_os = "linux", feature = "tpm"))]
+            #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
             DeviceKey::Tpm(_) => self.held_json(key)?,
         };
         let mut d = json!({"id": dev_id, "signer": signer});
@@ -1075,7 +1078,7 @@ impl Home {
     fn held_json(&self, key: &DeviceKey) -> Result<Value> {
         match key {
             DeviceKey::Software(s) => self.signer_json(s),
-            #[cfg(all(target_os = "linux", feature = "tpm"))]
+            #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
             DeviceKey::Tpm(k) => {
                 let mut v = json!({"id": k.id, "scheme": Scheme::Raw, "kty": KeyType::P256, "store": "tpm", "pin": k.has_pin});
                 let secret = self.stash(&k.id, &k.blob()?)?;
@@ -1095,7 +1098,7 @@ impl Home {
             None => Ok(DeviceKey::Software(Box::new(self.signer_from_json(v)?))),
             Some("tpm") => {
                 let id = v["id"].as_str().unwrap_or_default();
-                #[cfg(all(target_os = "linux", feature = "tpm"))]
+                #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
                 {
                     let k = tpm::TpmKey::from_blob(&self.fetch(id, &v["secret"])?)?;
                     if k.id != id {
@@ -1103,7 +1106,7 @@ impl Home {
                     }
                     Ok(DeviceKey::Tpm(k))
                 }
-                #[cfg(not(all(target_os = "linux", feature = "tpm")))]
+                #[cfg(not(any(windows, all(target_os = "linux", feature = "tpm"))))]
                 bail!("key {id} is in a TPM; use the machine it was made on, with a kith built with `--features tpm`")
             }
             Some(other) => bail!("unknown key store {other}"),
@@ -2101,7 +2104,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Keys(KeysCmd::NewManage { tpm, no_pin }) => {
             let did = home.did()?;
             let key = if tpm {
-                #[cfg(all(target_os = "linux", feature = "tpm"))]
+                #[cfg(any(windows, all(target_os = "linux", feature = "tpm")))]
                 {
                     let pin = if no_pin { None } else { Some(tpm::new_pin()?) };
                     let k = tpm::TpmKey::generate(pin.as_deref())?;
@@ -2116,10 +2119,10 @@ fn run(cli: Cli) -> Result<()> {
                     kith_core::keys::verify_sig(&sig, probe, &VerifyOptions::default())?;
                     DeviceKey::Tpm(k)
                 }
-                #[cfg(not(all(target_os = "linux", feature = "tpm")))]
+                #[cfg(not(any(windows, all(target_os = "linux", feature = "tpm"))))]
                 {
                     let _ = no_pin;
-                    bail!("--tpm needs Linux and a kith built with `--features tpm`");
+                    bail!("--tpm needs Windows, or Linux and a kith built with `--features tpm`");
                 }
             } else {
                 DeviceKey::Software(Box::new(LocalSigner::generate(KeyType::Ed25519)))

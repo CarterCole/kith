@@ -83,14 +83,15 @@
   private key is a login-keychain item keyed by DID and key id, and this device's key
   is a P-256 key in the Secure Enclave that signs inside the chip, enrolled as a
   `hardware` device. `kith init --keystore keychain|file`, `kith keys list`, `kith keys
-  migrate` (file → keychain), `kith keys forget`. Linux keeps the plaintext file (0600),
-  and with `--features tpm` a TPM 2.0: `kith device join --tpm` puts the device key in
-  the TPM, and `kith keys new-manage --tpm` makes a manage key there behind a PIN that
-  the TPM's lockout protects. Checked by `scripts/cli-flows.sh` (Ada's whole flow runs
-  from the keychain and the Enclave; Bob migrates mid-run) and Rust tests that
-  round-trip a key through the keychain and through the Enclave's handle. The TPM test
-  (`KITH_TPM_TESTS=1 cargo test -p kith-cli --features tpm`) needs a real TPM, so CI
-  does not run it.
+  migrate` (file → keychain), `kith keys forget`. Linux and Windows keep the plaintext
+  file (0600 on Linux), and can use a TPM 2.0, on Windows in every build and on Linux
+  with `--features tpm`: `kith device join --tpm` puts the device key in the TPM, and
+  `kith keys new-manage --tpm` makes a manage key there behind a PIN that the TPM's
+  lockout protects. Checked by `scripts/cli-flows.sh` (Ada's whole flow runs from the
+  keychain and the Enclave; Bob migrates mid-run) and Rust tests that round-trip a key
+  through the keychain and through the Enclave's handle. The TPM tests
+  (`KITH_TPM_TESTS=1 cargo test -p kith-cli tpm::`, with `--features tpm` on Linux) need
+  a TPM, so CI does not run them.
 - **Manage keys on several machines** ([spec §1.3.3](../spec/01-identity.md)). The CLI
   signs as manage with whatever keys it holds that the policy names, a manage key or
   its own device key, after taking the log from the hub. `kith rotate --manage …` names
@@ -331,7 +332,12 @@
   ([spec §1.3.3](../spec/01-identity.md)). Still to do:
   - Linux: a Secret Service (libsecret) backend. Today `--keystore keychain` there
     warns and writes the plaintext file. The TPM backend is a build feature, not in the
-    release binaries or the .deb, and has no PIN for device keys or policy (PCR) binding;
+    release binaries or the .deb;
+  - Windows: a Credential Manager or DPAPI backend, so that software keys, exchange keys
+    and session keys are not in a plaintext file;
+  - TPM keys, on both systems: a PIN for device keys, policy (PCR) binding, and a warning
+    about firmware with a known flaw (some Nuvoton NPCT75x firmware before 7.2.2.0 leaks
+    ECDSA keys to someone with physical access, CVE-2020-25082);
   - a manage policy split across machines that each hold less than the threshold: the
     CLI refuses to sign when the keys it holds can't meet the policy alone, and there is
     no way yet to pass a half-signed event to the other machine;
@@ -403,8 +409,9 @@
     Specified as a draft ([spec §1.3.2](../spec/01-identity.md)), not implemented.
 - **Contacts from the browser.** The account page adds, verifies, publishes and removes
   an email with the hub session; phone numbers are still CLI only.
-- **Windows.** The release has a Windows .zip and CI builds the CLI there, but keys are
-  plain files (no Windows Hello or credential-store backend), and only the core
+- **Windows.** The release has a Windows .zip and CI builds the CLI there. Device and
+  manage keys can be in the TPM (`--tpm`); every other key is in a plain file (no Windows
+  Hello or credential-store backend), and only the core
   library's tests run on Windows; the CLI and hub tests assume a Unix shell.
 - **Email-first SSO to an org's identity provider.** The email step finds Kith accounts
   only. Sending `@acme.com` to Acme's Okta or Entra (a route from a domain the org holds

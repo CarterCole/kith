@@ -8,6 +8,10 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
 
 ### Added
 
+- **Keys in a TPM 2.0 on Windows** (spec §1.3.3). `kith device join --tpm`, `kith init
+  --tpm` and `kith keys new-manage --tpm` now work in every Windows build, through the
+  system's own TPM provider, with no feature flag and no administrator rights.
+  `identity.json` keeps only the TPM's encrypted blob, and Windows keeps no copy.
 - **Tokens bound to the session key** (spec §3.5.1). An access token from a session
   login now carries `cnf.jkt`, the RFC 7638 thumbprint of the session key that signed
   in, and ends no later than that key's grant. Delegated logins are not bound.

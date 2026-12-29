@@ -220,25 +220,34 @@ and a policy may require it.
   keychain. `kith keys migrate` moves a file-backed home into the keychain; `kith keys
   list` shows where each key lives; `kith keys forget` deletes them.
 
-On Linux, with a `kith` built with `--features tpm`, keys can live in a **TPM 2.0**
-instead (`/dev/tpmrm0`, or the TCTI in `KITH_TPM_TCTI`; the user needs the device, as the
-`tss` group gives it):
+On Windows, and on Linux with a `kith` built with `--features tpm`, keys can live in a
+**TPM 2.0** instead. On Windows the CLI reaches it through the system's own provider
+(CNG's Microsoft Platform Crypto Provider) and needs no setup or administrator rights. On
+Linux it uses `/dev/tpmrm0`, or the TCTI in `KITH_TPM_TCTI`; the user needs the device, as
+the `tss` group gives it.
 
 - `kith device join --tpm` (and `kith init --tpm`) makes this device's key in the TPM, a
   P-256 ECDSA key with no PIN, enrolled as `kind: hardware` at `aal: 1`.
-- `kith keys new-manage --tpm` makes a **manage key** in the TPM, with a PIN (its
-  `authValue`) unless `--no-pin`. The TPM signs only with the PIN and counts wrong ones
-  against its dictionary-attack lockout; the PIN reaches the TPM over an HMAC session.
+- `kith keys new-manage --tpm` makes a **manage key** in the TPM, with a PIN unless
+  `--no-pin`. The TPM signs only with the PIN and counts wrong ones against its
+  dictionary-attack lockout. The PIN is the key's `authValue`: as typed on Linux, where it
+  reaches the TPM over an HMAC session, and as its SHA-256 on Windows.
   A key without a PIN is `noDA`. The new key signs nothing until a rotation names it in
   the manage policy (§1.5): `kith rotate --manage <did:key> [--manage <signer> …]
   --manage-threshold N`, run where the recovery keys are.
 
-Either key is a child of the owner hierarchy's storage key. `identity.json` keeps the
-TPM's public area and the private area encrypted under that storage key (`store:
-"tpm"`), and nothing is stored in the TPM itself: the storage key is derived again from
-the TPM's owner seed and a fixed template on each use. So the blob opens only in the TPM
-that made it, and only until that TPM is cleared, which some firmware updates do on an
-AMD fTPM. A cleared TPM loses the key; the recovery keys (§1.5) then rotate to a new one.
+Neither key is stored in the TPM. `identity.json` keeps the public half and the private
+half encrypted by the TPM (`store: "tpm"`):
+
+- on Linux, the TPM's public area and the private area encrypted under the owner
+  hierarchy's storage key, which is derived again from the TPM's owner seed and a fixed
+  template on each use;
+- on Windows, the provider's opaque key blob, which wraps the same two areas under the
+  TPM's storage root key. The key has no name in CNG, so Windows keeps no copy of it.
+
+So the blob opens only in the TPM that made it, under the system that made it, and only
+until that TPM is cleared, which some firmware updates do on an AMD fTPM. A cleared TPM
+loses the key; the recovery keys (§1.5) then rotate to a new one.
 
 **Manage keys on more than one machine.** The CLI signs as manage with every key it
 holds that the manage policy names: manage keys kept in `identity.json` (software or

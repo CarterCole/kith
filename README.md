@@ -86,8 +86,11 @@ Copy-Item $env:TEMP\kith\*\kith.exe $dir -Force
 [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$dir", 'User')
 ```
 
-Windows has no keychain backend yet: keys are kept in `%USERPROFILE%\.kith` as files,
-as on Linux without a TPM. Commands are the same as everywhere else.
+Windows has no keychain backend yet: keys are kept in `%USERPROFILE%\.kith` as files.
+With `--tpm`, `kith device join` and `kith keys new-manage` make the key in the PC's TPM
+2.0 instead, and the file holds only an encrypted blob of it that no other machine can
+use. The session and exchange keys stay in the file. Commands are the same as everywhere
+else.
 
 Each release also carries the .deb files, archives for macOS and Linux on ARM64 and
 x86-64, and a .zip for Windows on x86-64. To build it yourself you need a recent stable Rust:
@@ -134,7 +137,7 @@ kith token zeroflip --bound                  # a token whose cnf.jkt names that 
 kith alias new gaming && kith alias prove gaming --aud https://shop.example
 kith delegate --to did:kith:… --action 'Query.*'
 kith rotate --revoke-devices                 # recovery keys (or paper key + TOTP co-signer)
-kith device join --hub https://hub.example --tpm     # Linux, built with --features tpm: this device's key in the TPM
+kith device join --hub https://hub.example --tpm     # this device's key in the TPM (Windows, or Linux built with --features tpm)
 kith keys new-manage --tpm                   # a manage key in the TPM, behind a PIN; prints its did:key
 kith rotate --manage did:key:zDn… --manage laptop --manage-threshold 1   # where the recovery keys are: either may manage
 kith hub serve --bundle bundle.json --clients clients.json   # run a hub (+ OIDC clients)
