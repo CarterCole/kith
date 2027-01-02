@@ -31,6 +31,11 @@ use crate::{pages, qr, ApiError, ApiResult, ClientIp, Factor, Hub};
 pub(crate) fn current(h: &Hub, headers: &HeaderMap) -> Option<(SsoSession, KeyState)> {
     let sid = cookie(headers, SESSION_COOKIE)?;
     let s = h.store.session(&sid).ok().flatten()?;
+    // An emailed link starts a session for apps; managing the account (contacts, new
+    // devices, orgs) takes a device, a passkey or a linked account, not a mailbox alone.
+    if s.authn.rests_on_mailbox_alone() {
+        return None;
+    }
     let st = oidc::session_holds(h, &s.authn)?;
     Some((s, st))
 }

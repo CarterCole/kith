@@ -478,6 +478,51 @@ Issued At: …
 Expiration Time: …
 ```
 
+### 7.4.2 Sign-in links
+
+A hub that can send email MAY let someone sign in with a link sent to an address an identity
+has verified (§7.8.2). It is off unless the operator turns it on (`kith hub serve
+--magic-links`), because it makes a mailbox, which the hub does not control, a way in.
+
+```
+POST /oauth/login/email {request_id, email}   → 200 {sent: true}, Set-Cookie: kith_link
+GET  /oauth/login/link?t=…                    → a page with one button; nothing is spent
+POST /oauth/login/link {t}                    → 200 {redirect}, the hub session cookie
+```
+
+- **No oracle.** The first answers the same for an address the hub holds and one it does
+  not, sets the cookie either way, and sends only to a contact that is verified and
+  fresh. It is limited per address and per client address like contact codes; `501` when
+  the hub does not offer links, `400` for a request that expired or a bad address.
+- **One browser, once.** The link is random, kept as a hash, good for 10 minutes and spent
+  by the `POST`. The `kith_link` cookie (HttpOnly, `Path=/oauth/login`) names the browser
+  that asked, and the hub keeps its hash with the link. A link opened anywhere else is
+  refused and stays valid. The `GET` spends nothing, so a mail scanner that fetches links
+  does not use one up.
+- **Still the holder.** At the `POST` the address must still be a fresh contact of the same
+  identity; someone who proved it since holds it now (§7.8.2) and the old link fails.
+- **Weak by design.** The sign-in is `aal` 1 with `amr` `["email"]`, so an app that asks
+  for more is refused with `step_up_required` and the page offers the other ways in.
+  Adding a passkey or an authenticator code to it is step-up as usual (§7.3.1). The
+  session holds only while the address is still the identity's. A session that rests on
+  the mailbox alone, with or without an authenticator code on top, signs apps in but
+  does not open the account page or the other routes that accept the hub session: a
+  mailbox cannot add a device or an address.
+- **Who may verify an address.** When the hub offers links, sending a code to an email
+  and confirming it take what linking an alias takes (a device with the `alias` cap, or
+  a manage key or wallet), as publishing does, because a verified address can sign in. A
+  device with only `session`, an agent without the cap and an upstream-account session
+  may not.
+- **Sent after the answer.** The hub does not wait for the mail, so the time the request
+  takes does not say whether the address has an account.
+
+The page offers it when the hub does and the app asks for `aal` 1 or less.
+
+The code email of §7.8.2 also carries a link, `/whoami#verify=<code>:<address>`. The
+account page, signed in, reads the fragment (it never reaches the server) and confirms
+with that code, so the user does not retype it. Opening it in another browser only shows
+the sign-in page.
+
 ## 7.5 Tokens
 
 `POST /oauth/token` with `grant_type=authorization_code`:

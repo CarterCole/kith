@@ -85,11 +85,14 @@ pub struct ContactConfig {
     pub send_limit: RateLimit,
     /// E.164 prefixes phone numbers must start with (`+1`); empty allows any.
     pub phone_prefixes: Vec<String>,
+    /// Sign in with a link sent to a verified email address (spec 7.4.2). Off by
+    /// default: it makes a mailbox, which the hub does not control, a way in.
+    pub magic_links: bool,
 }
 
 impl Default for ContactConfig {
     fn default() -> Self {
-        ContactConfig { delivery: Delivery::None, email_max_age: 365 * DAY, phone_max_age: 90 * DAY, send_limit: RateLimit { max: 5, window_secs: 3600 }, phone_prefixes: vec![] }
+        ContactConfig { delivery: Delivery::None, email_max_age: 365 * DAY, phone_max_age: 90 * DAY, send_limit: RateLimit { max: 5, window_secs: 3600 }, phone_prefixes: vec![], magic_links: false }
     }
 }
 
@@ -157,6 +160,18 @@ pub fn normalize(input: &str) -> Result<String, String> {
         return bad("not an email address");
     }
     Ok(format!("mailto:{addr}"))
+}
+
+/// A sign-in link the hub emailed (spec 7.4.2), as stored; the link itself is kept only
+/// as a hash.
+#[derive(Debug, Clone)]
+pub(crate) struct LoginLink {
+    pub did: String,
+    pub address: String,
+    pub request_id: String,
+    /// Hash of the cookie of the browser that asked for the link.
+    pub binding: String,
+    pub expires: i64,
 }
 
 /// One verified contact, as stored.
@@ -261,8 +276,10 @@ impl Hub {
             Kind::Email => (
                 format!("Your {rp} verification code"),
                 format!(
-                    "{code} is your code to confirm this address with {rp} ({}).\n\nIt expires in {mins} minutes. If you did not ask for it, ignore this message: nothing changes unless the code is used.\n",
-                    self.cfg.issuer
+                    "{code} is your code to confirm this address with {rp} ({}).\n\nOr, in the browser where you asked for it, open this link while signed in:\n{}/whoami#verify={code}:{}\n\nIt expires in {mins} minutes. If you did not ask for it, ignore this message: nothing changes unless the code is used.\n",
+                    self.cfg.issuer,
+                    crate::orgreq::issuer_origin(&self.cfg.issuer),
+                    crate::oidc::enc(bare(address)),
                 ),
             ),
             // The last line is an origin-bound one-time code, so a phone offers it only
@@ -270,6 +287,11 @@ impl Hub {
             Kind::Phone => (String::new(), format!("{code} is your {rp} verification code. It expires in {mins} minutes.\n\n@{rp} #{code}")),
             Kind::Domain => anyhow::bail!("domains are proved with a published record, not a code"),
         };
+        self.send(address, &subject, &body).await
+    }
+
+    /// Send one message to `address` by the configured method.
+    pub(crate) async fn send(&self, address: &str, subject: &str, body: &str) -> anyhow::Result<()> {
         match &self.cfg.contacts.delivery {
             Delivery::None => anyhow::bail!("no delivery method"),
             Delivery::Outbox(path) => {
@@ -283,7 +305,7 @@ impl Hub {
                 Ok(())
             }
             #[cfg(feature = "aws")]
-            Delivery::Aws(cfg) => aws::send(&self.aws, cfg, address, &subject, &body).await,
+            Delivery::Aws(cfg) => aws::send(&self.aws, cfg, address, subject, body).await,
             #[cfg(not(feature = "aws"))]
             Delivery::Aws(_) => anyhow::bail!("this hub was built without the aws feature"),
         }
@@ -319,6 +341,11 @@ impl ContactConfig {
             }
         }
         Ok(())
+    }
+
+    /// Whether sign-in links can be sent: turned on, and email can be delivered.
+    pub(crate) fn magic_links_on(&self) -> bool {
+        self.magic_links && self.sends(Kind::Email)
     }
 
     /// Whether this hub can send to `kind` at all.
@@ -378,6 +405,7 @@ pub async fn request_code(State(h): State<Arc<Hub>>, ip: ClientIp, headers: Head
     if kind == Kind::Domain {
         return Err(ApiError::bad("invalid_request", "a domain is proved with a published record: POST /v1/domains, then POST /v1/domains/verify"));
     }
+    check_may_verify(&h, &c, kind)?;
     if !h.cfg.contacts.sends(kind) {
         return Err(off(if kind == Kind::Email { "email" } else { "text messages" }));
     }
@@ -411,6 +439,7 @@ pub struct ConfirmReq {
 pub async fn confirm(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req): Json<ConfirmReq>) -> ApiResult<Json<Value>> {
     let c = caller(&h, &headers, true)?;
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
+    check_may_verify(&h, &c, Kind::of(&address))?;
     let rec = h.store.confirm_contact(&c.sub, &address, req.code.trim(), now())?.ok_or_else(|| ApiError::unauthorized("wrong, expired or used code; ask for a new one"))?;
     Ok(Json(view(&h, &rec)))
 }
@@ -428,6 +457,27 @@ pub struct PublicReq {
     public: bool,
 }
 
+/// Whether the caller may do what linking an alias takes: a device with the `alias` cap,
+/// or a manage key or wallet. An authenticator code, an agent without the cap or an
+/// upstream account may not.
+fn may_link(h: &Hub, c: &AccessClaims) -> ApiResult<bool> {
+    let st = h.resolve(&c.sub)?;
+    Ok(match &c.dev {
+        Some(dev) => st.device(dev).is_some_and(|d| d.has_cap("alias")),
+        // No device: a manage key or wallet signed in, not an authenticator code.
+        None => c.amr.iter().any(|m| matches!(m.as_str(), "swk" | "hwk" | "wallet")),
+    })
+}
+
+/// A verified email can sign in by link (spec 7.4.2), so verifying one takes what
+/// linking an alias takes when the hub offers links.
+fn check_may_verify(h: &Hub, c: &AccessClaims, kind: Kind) -> ApiResult<()> {
+    if kind == Kind::Email && h.cfg.contacts.magic_links_on() && !may_link(h, c)? {
+        return Err(ApiError(StatusCode::FORBIDDEN, "forbidden".into(), "verifying an email needs a device with the alias cap, because it can sign in".into(), None));
+    }
+    Ok(())
+}
+
 /// `PUT /v1/contacts/public`: publish or withdraw. Publishing links the identity to
 /// the address for everyone, so it takes what linking an alias takes: a device with
 /// the `alias` cap, or a manage key.
@@ -436,13 +486,7 @@ pub async fn set_public(State(h): State<Arc<Hub>>, headers: HeaderMap, Json(req)
     let address = normalize(&req.address).map_err(|e| ApiError::bad("invalid_request", e))?;
     let rec = h.store.contacts_of(&c.sub)?.into_iter().find(|r| r.address == address).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "not_found".into(), "no such verified contact".into(), None))?;
     if req.public {
-        let st = h.resolve(&c.sub)?;
-        let may = match &c.dev {
-            Some(dev) => st.device(dev).is_some_and(|d| d.has_cap("alias")),
-            // No device: a manage key or wallet signed in, not an authenticator code.
-            None => c.amr.iter().any(|m| matches!(m.as_str(), "swk" | "hwk" | "wallet")),
-        };
-        if !may {
+        if !may_link(&h, &c)? {
             return Err(ApiError(StatusCode::FORBIDDEN, "forbidden".into(), "publishing a contact needs a device with the alias cap".into(), None));
         }
         if now() >= h.fresh_until(&rec) {

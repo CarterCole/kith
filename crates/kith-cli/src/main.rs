@@ -674,6 +674,11 @@ enum HubCmd {
         /// Needs a build with the `aws` feature.
         #[arg(long, env = "KITH_EMAIL_FROM")]
         email_from: Option<String>,
+        /// Let people sign in with a link emailed to a verified address (needs email
+        /// delivery). A mailbox is a weaker way in than a passkey: the sign-in is
+        /// assurance level 1 and does not open the account page.
+        #[arg(long, env = "KITH_MAGIC_LINKS")]
+        magic_links: bool,
         /// Verified contacts: send texts through AWS End User Messaging SMS from this
         /// origination identity (a phone number, sender id or pool, by id or ARN).
         #[arg(long, env = "KITH_SMS_FROM")]
@@ -1680,6 +1685,7 @@ fn run(cli: Cli) -> Result<()> {
         orgs,
         beacon,
         heartbeat,
+        magic_links,
         contact_outbox,
         email_from,
         sms_from,
@@ -1759,6 +1765,7 @@ fn run(cli: Cli) -> Result<()> {
             )?;
         }
         cfg.contacts.phone_prefixes = phone_prefixes;
+        cfg.contacts.magic_links = magic_links;
         cfg.contacts.delivery = match (contact_outbox, email_from.is_some() || sms_from.is_some()) {
             (Some(_), true) => bail!(
                 "--contact-outbox and AWS delivery (--email-from, --sms-from) exclude each other"

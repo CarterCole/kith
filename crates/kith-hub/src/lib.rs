@@ -13,6 +13,7 @@
 //! | `GET  /oauth/authorize`                   | OIDC authorization endpoint (code + PKCE)       |
 //! | `POST /oauth/login`                       | login page posts passkey / wallet / TOTP here   |
 //! | `POST /oauth/login/identify`              | login page: the account an email or DID names, and its passkeys (email first) |
+//! | `POST /oauth/login/email`, `GET, POST /oauth/login/link` | sign in with a link emailed to a verified address (see [`magiclink`]) |
 //! | `GET, POST /oauth/consent`                | consent page, and its Allow / Deny decision     |
 //! | `POST /oauth/register`                    | dynamic client registration (RFC 7591), if enabled |
 //! | `GET  /oauth/upstream/{id}/start`, `…/callback` | sign in through Telegram or another upstream OIDC provider (see [`upstream`]) |
@@ -60,6 +61,7 @@
 pub mod account;
 pub mod admin;
 pub mod contacts;
+pub mod magiclink;
 pub mod domains;
 pub mod cors;
 pub mod enroll;
@@ -272,6 +274,10 @@ pub struct Authn {
     /// The linked alias a federated login came through; the session ends when it
     /// is unlinked.
     pub alias: Option<String>,
+    /// The verified email address a sign-in link was sent to (spec §7.4.2). The session
+    /// ends when the address stops being this identity's. Never released to apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
     /// Attributes an upstream provider asserted in this login, already filtered by
     /// that provider's `attributes` allowlist. The directory overrides them.
     pub attrs: Map<String, Value>,
@@ -443,6 +449,7 @@ impl Authn {
             "user" => Some("inherence"),
             "otp" => Some("otp"),
             "fed" => Some("federated"),
+            "email" => Some("email"),
             _ => None,
         };
         let mut amr: Vec<String> = vec![];
@@ -463,11 +470,18 @@ impl Authn {
             dev: more.dev.or_else(|| self.dev.clone()),
             inst: more.inst.or_else(|| self.inst.clone()),
             alias: more.alias.or_else(|| self.alias.clone()),
+            contact: more.contact.or_else(|| self.contact.clone()),
             aal,
             amr,
             attrs,
             ..more
         }
+    }
+
+    /// Nothing but an emailed link (and perhaps an authenticator code on top of it, which
+    /// makes it `mfa`) vouched for this sign-in: no device, no linked account.
+    pub(crate) fn rests_on_mailbox_alone(&self) -> bool {
+        self.contact.is_some() && self.dev.is_none() && self.alias.is_none() && self.amr.iter().all(|m| matches!(m.as_str(), "email" | "otp" | "mfa"))
     }
 
     /// Nothing but an authenticator code vouched for this sign-in: no device and no
@@ -1023,6 +1037,7 @@ impl Hub {
             amr,
             auth_time: now(),
             alias,
+            contact: None,
             attrs: Map::new(),
         })
     }
@@ -1500,6 +1515,7 @@ fn token_exchange(h: &Hub, req: &TokenReq) -> ApiResult<Value> {
                 },
                 auth_time: t,
                 alias: None,
+                contact: None,
                 attrs: Map::new(),
             };
             if let Some(code) = &req.totp {
@@ -1536,7 +1552,7 @@ fn token_exchange(h: &Hub, req: &TokenReq) -> ApiResult<Value> {
             // is the delegator's device that signed the grant, so a `device` revocation
             // stops its delegations here and at followers, as it stops its sign-ins.
             // `inst` goes with `dev`: it names the instance whose grant signed the delegation.
-            let a = Authn { st, dev: Some(chain.device.id.clone()), inst: chain.grant.inst.clone(), aal: actor.aal, amr: vec!["delegated".into()], auth_time: t, alias: None, attrs: Map::new() };
+            let a = Authn { st, dev: Some(chain.device.id.clone()), inst: chain.grant.inst.clone(), aal: actor.aal, amr: vec!["delegated".into()], auth_time: t, alias: None, contact: None, attrs: Map::new() };
             h.issue(&a, &audience, Some((actor.did.clone(), d.cap.clone())))
         }
         other => Err(ApiError::bad(
@@ -1698,6 +1714,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/oauth/authorize", get(oidc::authorize))
         .route("/oauth/login", post(oidc::login))
         .route("/oauth/login/identify", post(oidc::identify))
+        .route("/oauth/login/email", post(magiclink::request))
+        .route("/oauth/login/link", get(magiclink::page).post(magiclink::redeem))
         .route(
             "/oauth/consent",
             get(oidc::consent_page).post(oidc::consent),
@@ -2070,6 +2088,7 @@ mod tests {
             amr: amr.iter().map(|m| m.to_string()).collect(),
             auth_time: now(),
             alias: None,
+            contact: None,
             attrs: Map::new(),
         };
         assert!(
@@ -2080,5 +2099,13 @@ mod tests {
             oidc::session_holds(&h, &signed_in_by(&["otp"])).is_none(),
             "a session made by a code alone still holds"
         );
+        let by_mail = |amr: &[&str]| Authn { contact: Some("mailto:ada@example.com".into()), ..signed_in_by(amr) };
+        assert!(by_mail(&["email"]).rests_on_mailbox_alone());
+        assert!(
+            by_mail(&["email", "otp", "mfa"]).rests_on_mailbox_alone(),
+            "a code on top of a mailbox is still a mailbox"
+        );
+        assert!(!by_mail(&["email", "swk"]).rests_on_mailbox_alone());
+        assert!(!Authn { dev: Some("laptop".into()), ..by_mail(&["email"]) }.rests_on_mailbox_alone());
     }
 }

@@ -67,6 +67,7 @@ fn sign_in(st: &KeyState) -> Authn {
         amr: vec!["swk".into()],
         auth_time: now(),
         alias: None,
+        contact: None,
         attrs: Default::default(),
     }
 }

@@ -320,6 +320,18 @@ if (D.signed_in) {
   $("email-code").onkeydown = (e) => { if (e.key === "Enter") verifyCode(); };
   $("email-cancel").onclick = () => { $("email-add").classList.add("hidden"); if (D.sends_email) $("email-start").classList.remove("hidden"); };
 
+  // The link in the code email: the same code, filled in and sent for this signed-in browser.
+  const link = /^#verify=(\d{6}):(.+)$/.exec(location.hash);
+  if (link && D.sends_email) {
+    history.replaceState(null, "", location.pathname);
+    openAdd(decodeURIComponent(link[2]));
+    $("email-address").disabled = true;
+    $("email-code-box").classList.remove("hidden");
+    $("email-verify").classList.remove("hidden");
+    $("email-code").value = link[1];
+    verifyCode();
+  }
+
   $("copy").onclick = async () => {
     try { await navigator.clipboard.writeText(D.did); status("Copied.", "ok"); }
     catch { status("Couldn't copy. Select the identity above instead.", "error"); }
