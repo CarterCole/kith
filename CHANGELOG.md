@@ -6,6 +6,14 @@ behaviour, not a promise about compatibility. Versions follow the workspace vers
 
 ## Unreleased
 
+_Next release: 0.9.0. Releases are automatic now: a push to main that raises the version in `Cargo.toml` tags it and runs the whole release, crates.io included._
+
+### Changed
+
+- **Published on crates.io.** `kith-core`, `kith-hub` and `kith-cli` carry the metadata
+  and path-dependency versions crates.io needs, and the release workflow publishes them
+  after the GitHub release. Install with `cargo install kith-cli`.
+
 ### Added
 
 - **Keys in a TPM 2.0 on Windows** (spec §1.3.3). `kith device join --tpm`, `kith init
